@@ -1,0 +1,54 @@
+{
+  "expo": {
+    "name": "LeafLog",
+    "slug": "leaflog",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "scheme": "leaflog",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.reading.leaflog"
+    },
+    "android": {
+      "package": "com.reading.leaflog",
+      "adaptiveIcon": {
+        "backgroundColor": "#E6F4FE",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.VIBRATE",
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.SCHEDULE_EXACT_ALARM",
+        "android.permission.RECEIVE_BOOT_COMPLETED",
+        "android.permission.WAKE_LOCK"
+      ],
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-sqlite",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow LeafLog to scan book ISBN barcodes and capture quote photos."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow LeafLog to choose book covers and quote photos."
+        }
+      ],
+      "expo-notifications",
+      "expo-sharing",
+      "expo-audio"
+    ]
+  }
+}
