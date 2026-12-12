@@ -106,3 +106,11 @@ export function formatShortDate(ms: number): string {
     year: 'numeric',
   });
 }
+
+export function formatLongDate(ms: number): string {
+  return new Date(ms).toLocaleDateString(undefined, {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+}

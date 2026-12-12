@@ -118,22 +118,42 @@ function isBookEqual(a: Book, b: Book): boolean {
   return (
     a.localId === b.localId &&
     a.syncDate === b.syncDate &&
+    a.syncStatus === b.syncStatus &&
     a.title === b.title &&
     a.author === b.author &&
+    a.isbn === b.isbn &&
+    a.description === b.description &&
+    a.publisher === b.publisher &&
+    a.publishedDate === b.publishedDate &&
+    a.language === b.language &&
+    a.format === b.format &&
     a.status === b.status &&
-    a.currentPage === b.currentPage &&
-    a.totalPages === b.totalPages &&
+    a.orderInList === b.orderInList &&
+    a.coverUrl === b.coverUrl &&
+    a.cloudCoverUrl === b.cloudCoverUrl &&
+    a.localCoverPath === b.localCoverPath &&
+    a.localSpinePath === b.localSpinePath &&
     a.spineColorHex === b.spineColorHex &&
     a.spineStyle === b.spineStyle &&
     a.spineFoilHex === b.spineFoilHex &&
-    a.localCoverPath === b.localCoverPath &&
-    a.localSpinePath === b.localSpinePath &&
-    a.coverUrl === b.coverUrl &&
-    a.rating === b.rating &&
+    a.totalPages === b.totalPages &&
+    a.basePages === b.basePages &&
+    a.currentPage === b.currentPage &&
+    a.isPercentageMode === b.isPercentageMode &&
+    a.totalAudioMs === b.totalAudioMs &&
+    a.currentAudioMs === b.currentAudioMs &&
+    a.readTimes === b.readTimes &&
+    a.createdAt === b.createdAt &&
+    a.startedAt === b.startedAt &&
     a.finishedAt === b.finishedAt &&
     a.lastSessionAt === b.lastSessionAt &&
     a.targetEndDate === b.targetEndDate &&
+    a.rating === b.rating &&
+    a.review === b.review &&
+    a.borrowedFrom === b.borrowedFrom &&
+    a.lentTo === b.lentTo &&
     a.isDeleted === b.isDeleted &&
+    sameStringArray(a.genres, b.genres) &&
     sameStringArray(a.collectionIds, b.collectionIds)
   );
 }
@@ -143,8 +163,13 @@ function isSessionEqual(a: ReadingSession, b: ReadingSession): boolean {
     a.localId === b.localId &&
     a.syncDate === b.syncDate &&
     a.bookId === b.bookId &&
+    a.startDate === b.startDate &&
+    a.endDate === b.endDate &&
     a.readTimeMs === b.readTimeMs &&
-    a.pagesRead === b.pagesRead
+    a.startPage === b.startPage &&
+    a.endPage === b.endPage &&
+    a.pagesRead === b.pagesRead &&
+    a.isAudioBook === b.isAudioBook
   );
 }
 
@@ -364,7 +389,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
 
     setSessions((prev) => {
       if (prev.some((s) => s.localId === result.session.localId)) return prev;
-      return [result.session, ...prev];
+      return [result.session, ...prev].sort((a, b) => b.startDate - a.startDate);
     });
 
     setGoals((prev) =>

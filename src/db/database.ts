@@ -220,6 +220,20 @@ export async function getDb(): Promise<SQLite.SQLiteDatabase> {
           lastSyncedAt INTEGER,
           updatedAt INTEGER NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS book_reads (
+          localId TEXT PRIMARY KEY NOT NULL,
+          bookId TEXT NOT NULL,
+          startedAt INTEGER,
+          finishedAt INTEGER,
+          createdAt INTEGER NOT NULL,
+          syncDate INTEGER NOT NULL,
+          isDeleted INTEGER NOT NULL DEFAULT 0,
+          syncStatus TEXT NOT NULL DEFAULT 'PENDING_UPLOAD',
+          FOREIGN KEY (bookId) REFERENCES books(localId) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_book_reads_book ON book_reads(bookId);
       `);
 
       // Safe additive column migrations for existing installs
@@ -258,6 +272,42 @@ export async function getDb(): Promise<SQLite.SQLiteDatabase> {
              VALUES (?, 0, 99, 'DECORATION', 'bloo', 'VERTICAL', ?, 0, 'PENDING_UPLOAD')`,
             [generateUuid(), now]
           );
+        }
+      }
+
+      // Backfill book_reads for any active books that have never had a book_reads row
+      const legacyBooks = await db.getAllAsync<{
+        localId: string;
+        status: string;
+        startedAt: number | null;
+        finishedAt: number | null;
+        createdAt: number;
+        readTimes: number;
+      }>(
+        `SELECT b.localId, b.status, b.startedAt, b.finishedAt, b.createdAt, b.readTimes
+         FROM books b
+         WHERE b.isDeleted = 0
+           AND (b.startedAt IS NOT NULL OR b.finishedAt IS NOT NULL OR b.status IN ('FINISHED', 'READING'))
+           AND NOT EXISTS (
+             SELECT 1 FROM book_reads br WHERE br.bookId = b.localId
+           )`
+      );
+      if (legacyBooks.length > 0) {
+        const now = Date.now();
+        for (const b of legacyBooks) {
+          const fin = b.finishedAt ?? null;
+          const strt = b.startedAt ?? null;
+          await db.runAsync(
+            `INSERT INTO book_reads (localId, bookId, startedAt, finishedAt, createdAt, syncDate, isDeleted, syncStatus)
+             VALUES (?, ?, ?, ?, ?, ?, 0, 'PENDING_UPLOAD')`,
+            [generateUuid(), b.localId, strt, fin, b.createdAt || now, now]
+          );
+          if (b.status === 'FINISHED' && (b.readTimes ?? 0) < 1) {
+            await db.runAsync(
+              `UPDATE books SET readTimes = 1 WHERE localId = ?`,
+              [b.localId]
+            );
+          }
         }
       }
 

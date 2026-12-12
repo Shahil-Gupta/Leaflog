@@ -295,25 +295,31 @@ export function AddBookModal({
         collectionIds: selectedCustomCols,
       });
 
+      let finalSaved = saved;
+      if (editingBook && editingBook.status !== 'FINISHED' && saved.status === 'FINISHED') {
+        const res = await BookRepo.markFinished(saved.localId, saved.finishedAt ?? Date.now());
+        finalSaved = res.book;
+      }
+
       // Cache online cover locally in background so it works 100% offline
-      if (saved.coverUrl && !saved.localCoverPath) {
-        cacheRemoteCoverAsync(saved.coverUrl, saved.localId).then(async (cachedUri) => {
+      if (finalSaved.coverUrl && !finalSaved.localCoverPath) {
+        cacheRemoteCoverAsync(finalSaved.coverUrl, finalSaved.localId).then(async (cachedUri) => {
           if (cachedUri) {
-            const updated = await BookRepo.upsert({ ...saved, localCoverPath: cachedUri });
+            const updated = await BookRepo.upsert({ ...finalSaved, localCoverPath: cachedUri });
             patchBookInState(updated);
           }
         });
       }
 
       if (editingBook) {
-        patchBookInState(saved);
-        if (editingBook.status !== saved.status) {
+        patchBookInState(finalSaved);
+        if (editingBook.status !== finalSaved.status) {
           await refreshAll(['goals']);
         }
       } else {
         await refreshAll(['books', 'shelf']);
       }
-      onSaved(saved);
+      onSaved(finalSaved);
       onClose();
     } catch (e: any) {
       Alert.alert('Save Failed', e?.message || 'Could not save book.');

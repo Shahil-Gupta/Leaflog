@@ -14,7 +14,10 @@ import {
   getGoalProgressSqlWithDb,
   getJournalCountsWithDb,
   getProfileWithDb,
+  getReadRecordsWithDb,
   GoalRepo,
+  insertReadRecordWithDb,
+  syncBookReadSummaryWithDb,
   unlockAchievementWithDb,
   updateProfileWithDb,
   upsertBookWithDb,
@@ -352,7 +355,7 @@ export async function saveReadingSessionFlow(params: {
       (book.totalPages > 0 && nextCurrentPage >= book.totalPages);
     const nextStatus = reachedEnd ? 'FINISHED' : 'READING';
 
-    const { book: updatedBook } = await upsertBookWithDb(txn, {
+    const { book: baseUpdatedBook } = await upsertBookWithDb(txn, {
       ...book,
       currentPage: nextCurrentPage,
       status: nextStatus,
@@ -361,6 +364,41 @@ export async function saveReadingSessionFlow(params: {
       lastSessionAt: Math.max(book.lastSessionAt ?? 0, endDate),
       readTimes: reachedEnd && !alreadyFinished ? book.readTimes + 1 : book.readTimes,
     });
+
+    const existingReadRecords = await getReadRecordsWithDb(txn, book.localId);
+    const latestOpenRead = [...existingReadRecords].reverse().find((r) => r.finishedAt == null);
+
+    if (reachedEnd && !alreadyFinished) {
+      if (latestOpenRead) {
+        await txn.runAsync(
+          `UPDATE book_reads
+           SET startedAt = ?, finishedAt = ?, syncDate = ?, syncStatus = 'PENDING_UPLOAD'
+           WHERE localId = ?`,
+          [
+            latestOpenRead.startedAt ?? book.startedAt ?? startDate,
+            endDate,
+            Date.now(),
+            latestOpenRead.localId,
+          ]
+        );
+      } else {
+        await insertReadRecordWithDb(txn, book.localId, {
+          startedAt: book.startedAt ?? startDate,
+          finishedAt: endDate,
+        });
+      }
+    } else if (!reachedEnd && !alreadyFinished && !latestOpenRead) {
+      await insertReadRecordWithDb(txn, book.localId, {
+        startedAt: book.startedAt ?? startDate,
+      });
+    } else if (alreadyFinished && existingReadRecords.length === 0) {
+      await insertReadRecordWithDb(txn, book.localId, {
+        startedAt: book.startedAt ?? startDate,
+        finishedAt: book.finishedAt,
+      });
+    }
+
+    const updatedBook = (await syncBookReadSummaryWithDb(txn, book.localId)) ?? baseUpdatedBook;
 
     const prevDailyGoal = (await getAllGoalsWithDb(txn)).find(
       (g) => g.period === 'DAILY' && g.isActive

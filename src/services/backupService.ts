@@ -11,6 +11,7 @@ import {
 } from '../db/repositories';
 import {
   Book,
+  BookReadRecord,
   BookStatus,
   Quote,
   Thought,
@@ -27,6 +28,7 @@ export interface LeafLogBackupPayload {
   version: number;
   exportedAt: number;
   books: Book[];
+  bookReads?: BookReadRecord[];
   sessions: ReadingSession[];
   collections: Awaited<ReturnType<typeof CollectionRepo.getAll>>;
   goals: Awaited<ReturnType<typeof GoalRepo.getAll>>;
@@ -36,9 +38,10 @@ export interface LeafLogBackupPayload {
 }
 
 export async function exportFullJsonBackup(): Promise<void> {
-  const [books, sessions, collections, goals, quotes, thoughts, definitions] =
+  const [books, bookReads, sessions, collections, goals, quotes, thoughts, definitions] =
     await Promise.all([
       BookRepo.getAll(),
+      BookRepo.getAllReadRecords(),
       SessionRepo.getAll(),
       CollectionRepo.getAll(),
       GoalRepo.getAll(),
@@ -48,9 +51,10 @@ export async function exportFullJsonBackup(): Promise<void> {
     ]);
 
   const payload: LeafLogBackupPayload = {
-    version: 1,
+    version: 2,
     exportedAt: Date.now(),
     books,
+    bookReads,
     sessions,
     collections,
     goals,
@@ -138,9 +142,24 @@ export async function importJsonBackupFromPicker(): Promise<{
       ...b,
       localId: b.localId || generateUuid(),
       author: b.author || 'Unknown Author',
+      startedAt: b.startedAt,
+      finishedAt: b.finishedAt,
     }));
     await BookRepo.upsertBatch(validBooks);
     booksImported = validBooks.length;
+  }
+
+  if (Array.isArray(parsed.bookReads)) {
+    const byBookId = new Map<string, Array<{ startedAt?: number; finishedAt?: number }>>();
+    for (const r of parsed.bookReads) {
+      if (!r?.bookId) continue;
+      const list = byBookId.get(r.bookId) || [];
+      list.push({ startedAt: r.startedAt, finishedAt: r.finishedAt });
+      byBookId.set(r.bookId, list);
+    }
+    for (const [bookId, entries] of byBookId.entries()) {
+      await BookRepo.replaceReadRecords(bookId, entries).catch(() => undefined);
+    }
   }
 
   if (Array.isArray(parsed.sessions)) {
@@ -232,8 +251,11 @@ export interface ParsedGoodreadsRow {
   review?: string;
   publisher?: string;
   publishedDate?: string;
+  startedAt?: number;
   finishedAt?: number;
   createdAt?: number;
+  readTimes?: number;
+  readEntries?: Array<{ startedAt?: number; finishedAt?: number }>;
   genres: string[];
   coverUrl?: string;
 }
@@ -255,7 +277,9 @@ export function parseGoodreadsCsvText(text: string): ParsedGoodreadsRow[] {
   const iShelf = idx('Exclusive Shelf');
   const iShelves = idx('Bookshelves');
   const iDateRead = idx('Date Read');
+  const iDateStarted = idx('Date Started');
   const iDateAdded = idx('Date Added');
+  const iReadCount = idx('Read Count');
   const iReview = idx('My Review');
   const iPublisher = idx('Publisher');
 
@@ -276,13 +300,21 @@ export function parseGoodreadsCsvText(text: string): ParsedGoodreadsRow[] {
     const totalPages = Math.max(0, parseInt(cols[iPages] || '0', 10) || 0);
     const ratingVal = parseFloat(cols[iRating] || '0');
 
-    const dateReadMs = cols[iDateRead] ? Date.parse(cols[iDateRead]) : NaN;
-    const dateAddedMs = cols[iDateAdded] ? Date.parse(cols[iDateAdded]) : NaN;
+    const dateReadMs = iDateRead !== -1 && cols[iDateRead] ? Date.parse(cols[iDateRead]) : NaN;
+    const dateStartedMs =
+      iDateStarted !== -1 && cols[iDateStarted] ? Date.parse(cols[iDateStarted]) : NaN;
+    const dateAddedMs = iDateAdded !== -1 && cols[iDateAdded] ? Date.parse(cols[iDateAdded]) : NaN;
+    const readCountVal = iReadCount !== -1 ? parseInt(cols[iReadCount] || '0', 10) : 0;
 
     const shelvesRaw = (cols[iShelves] || '')
       .split(',')
       .map((s) => s.trim())
       .filter((s) => s && s !== 'to-read' && s !== 'currently-reading' && s !== 'read');
+
+    const startedAt = !isNaN(dateStartedMs) ? dateStartedMs : undefined;
+    const finishedAt = status === 'FINISHED' && !isNaN(dateReadMs) ? dateReadMs : undefined;
+    const readEntries =
+      startedAt || finishedAt ? [{ startedAt, finishedAt }] : undefined;
 
     rows.push({
       title,
@@ -294,8 +326,16 @@ export function parseGoodreadsCsvText(text: string): ParsedGoodreadsRow[] {
       review: cols[iReview] || undefined,
       publisher: cols[iPublisher] || undefined,
       publishedDate: cols[iYear] || undefined,
-      finishedAt: status === 'FINISHED' && !isNaN(dateReadMs) ? dateReadMs : undefined,
+      startedAt,
+      finishedAt,
       createdAt: !isNaN(dateAddedMs) ? dateAddedMs : undefined,
+      readTimes:
+        Number.isFinite(readCountVal) && readCountVal > 0
+          ? readCountVal
+          : status === 'FINISHED'
+            ? 1
+            : 0,
+      readEntries,
       genres: shelvesRaw.slice(0, 4),
     });
   }
@@ -334,6 +374,12 @@ export async function importGoodreadsRows(
 
   let skippedDuplicates = 0;
   const toInsert: Array<Partial<Book> & { title: string; author: string }> = [];
+  const pendingReadEntries: Array<{
+    isbn?: string;
+    title: string;
+    author: string;
+    entries: Array<{ startedAt?: number; finishedAt?: number }>;
+  }> = [];
 
   for (const row of parsedRows) {
     const cleanIsbn = row.isbn?.replace(/[-\s]/g, '').trim().toLowerCase();
@@ -355,6 +401,21 @@ export async function importGoodreadsRows(
     existingTitlesNoAuthor.add(normTitle);
     existingTitleAuthors.add(`${normTitle}|${normAuthor}`);
 
+    const entries =
+      row.readEntries && row.readEntries.length > 0
+        ? row.readEntries
+        : row.startedAt || row.finishedAt
+          ? [{ startedAt: row.startedAt, finishedAt: row.finishedAt }]
+          : [];
+    if (entries.length > 0) {
+      pendingReadEntries.push({
+        isbn: cleanIsbn,
+        title: normTitle,
+        author: normAuthor,
+        entries,
+      });
+    }
+
     toInsert.push({
       title: row.title,
       author: row.author,
@@ -366,8 +427,10 @@ export async function importGoodreadsRows(
       review: row.review,
       publisher: row.publisher,
       publishedDate: row.publishedDate,
+      startedAt: row.startedAt,
       finishedAt: row.finishedAt,
       createdAt: row.createdAt,
+      readTimes: row.readTimes ?? (row.status === 'FINISHED' ? Math.max(1, entries.length) : 0),
       genres: row.genres,
       coverUrl:
         row.coverUrl ||
@@ -386,6 +449,23 @@ export async function importGoodreadsRows(
     );
     const savedChunk = await BookRepo.upsertBatch(chunk);
     newlyAdded.push(...savedChunk);
+  }
+
+  if (newlyAdded.length > 0 && pendingReadEntries.length > 0) {
+    const byKey = new Map<string, Book>();
+    for (const b of newlyAdded) {
+      const kIsbn = b.isbn?.replace(/[-\s]/g, '').trim().toLowerCase();
+      if (kIsbn) byKey.set(`isbn:${kIsbn}`, b);
+      byKey.set(`ta:${b.title.trim().toLowerCase()}|${b.author.trim().toLowerCase()}`, b);
+    }
+    for (const item of pendingReadEntries) {
+      const target =
+        (item.isbn ? byKey.get(`isbn:${item.isbn}`) : undefined) ||
+        byKey.get(`ta:${item.title}|${item.author}`);
+      if (target) {
+        await BookRepo.replaceReadRecords(target.localId, item.entries);
+      }
+    }
   }
 
   const imported = newlyAdded.length;

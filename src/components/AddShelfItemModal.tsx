@@ -7,7 +7,6 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MascotCostumeId } from '../types/models';
 import {
@@ -21,7 +20,6 @@ import {
 
 interface Props {
   visible: boolean;
-  diamonds: number;
   currentCostume: MascotCostumeId;
   onAddItem: (itemKey: string) => void;
   onSelectCostume: (costume: MascotCostumeId) => void;
@@ -30,7 +28,6 @@ interface Props {
 
 export function AddShelfItemModal({
   visible,
-  diamonds,
   currentCostume,
   onAddItem,
   onSelectCostume,
@@ -50,9 +47,8 @@ export function AddShelfItemModal({
               <Text style={styles.pillBtnText}>Close</Text>
             </TouchableOpacity>
             <Text style={styles.title}>Add to bookshelf</Text>
-            <View style={styles.diamondPill}>
-              <MaterialCommunityIcons name="diamond-stone" size={14} color="#29B6F6" />
-              <Text style={styles.diamondText}>{diamonds}</Text>
+            <View style={styles.freeHeaderPill}>
+              <Text style={styles.freeHeaderText}>All Free</Text>
             </View>
           </View>
 
@@ -109,7 +105,7 @@ export function AddShelfItemModal({
                         {c.label}
                       </Text>
                       <Text style={[styles.freeTag, active && { color: '#29B6F6' }]}>
-                        {active ? 'Equipped' : 'Tap to equip'}
+                        {active ? 'Equipped · Tap to add' : 'Tap to add'}
                       </Text>
                     </TouchableOpacity>
                   );
@@ -184,20 +180,17 @@ const styles = StyleSheet.create({
     fontSize: 17.5,
     fontWeight: '700',
   },
-  diamondPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: 'rgba(255,255,255,0.08)',
+  freeHeaderPill: {
+    backgroundColor: 'rgba(41, 182, 246, 0.16)',
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.14)',
+    borderColor: 'rgba(41, 182, 246, 0.45)',
     paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingVertical: 7,
     borderRadius: 20,
   },
-  diamondText: {
-    color: '#FFF',
-    fontSize: 13,
+  freeHeaderText: {
+    color: '#67D4FF',
+    fontSize: 12.5,
     fontWeight: '700',
   },
   segmentWrap: {

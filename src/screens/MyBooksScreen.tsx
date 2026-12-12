@@ -371,7 +371,7 @@ export function MyBooksScreen() {
         </>
       ) : (
         <>
-          {/* Bookly Row 1 Header: [+][Collections][Goodreads] [Centered Logo] [Filter][Search][Settings] */}
+          {/* Bookly Row 1 Header: [+][Collections] [Centered Logo] [Filter][Search][Settings] */}
           <View
             style={[
               styles.row1,
@@ -417,35 +417,6 @@ export function MyBooksScreen() {
                 ]}
               >
                 <Ionicons name="folder-open-outline" size={18} color={headerFg} />
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={handleOpenGoodreads}
-                accessibilityLabel="Sync Goodreads"
-                style={[
-                  styles.iconAction,
-                  onWallpaper && {
-                    backgroundColor: headerPillBg,
-                    borderColor: headerPillBorder,
-                    borderWidth: 1,
-                    borderRadius: 19,
-                    width: 36,
-                    height: 36,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  },
-                ]}
-              >
-                <Text
-                  style={{
-                    color: headerFg,
-                    fontSize: 16,
-                    fontWeight: '800',
-                    fontFamily: Platform.OS === 'android' ? 'serif' : undefined,
-                    lineHeight: 19,
-                  }}
-                >
-                  g
-                </Text>
               </TouchableOpacity>
             </View>
 
@@ -1072,6 +1043,7 @@ export function MyBooksScreen() {
       <TbrWheelModal
         visible={tbrOpen}
         tbrBooks={tbrBooks}
+        allBooks={books}
         onClose={() => setTbrOpen(false)}
         onSelectBook={openBookDetail}
         onStartReading={startReadingBook}
@@ -1092,7 +1064,6 @@ export function MyBooksScreen() {
 
       <AddShelfItemModal
         visible={addItemRowIndex !== null}
-        diamonds={profile?.diamonds ?? 0}
         currentCostume={mascotCostume}
         onAddItem={async (itemKey) => {
           const targetRow = addItemRowIndex ?? 0;
@@ -1101,15 +1072,11 @@ export function MyBooksScreen() {
           await refreshAll(['shelf']);
         }}
         onSelectCostume={async (costume) => {
-          await updateProfile({ mascotCostume: costume });
-          const hasBloo = shelfPlacements.some(
-            (p) => p.itemType === 'DECORATION' && p.decorationKey === 'bloo'
-          );
-          if (!hasBloo) {
-            await ShelfRepo.addDecoration(addItemRowIndex ?? 0, 'bloo');
-            await refreshAll(['shelf']);
-          }
+          const targetRow = addItemRowIndex ?? 0;
           setAddItemRowIndex(null);
+          await updateProfile({ mascotCostume: costume });
+          await ShelfRepo.addDecoration(targetRow, `bloo:${costume}`);
+          await refreshAll(['shelf']);
         }}
         onClose={() => setAddItemRowIndex(null)}
       />
@@ -1146,8 +1113,14 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     borderWidth: 1,
   },
-  rowSide: { flexDirection: 'row', alignItems: 'center', gap: 5, width: 126 },
-  brandWrap: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
+  rowSide: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  brandWrap: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 8,
+  },
   brandText: { fontSize: 17.5, fontWeight: '800', fontStyle: 'italic', letterSpacing: 0.4 },
   brandUnderline: { width: 66, height: 1.8, borderRadius: 1, marginTop: 2 },
   iconAction: { padding: 5, position: 'relative' },

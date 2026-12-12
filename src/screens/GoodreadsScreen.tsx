@@ -27,6 +27,7 @@ import {
   GOODREADS_DETECT_USER_JS,
   GOODREADS_EXTRACT_ALL_BOOKS_JS,
   GoodreadsConnection,
+  parseGoodreadsDateText,
   saveGoodreadsConnection,
   syncGoodreadsFromInput,
 } from '../services/goodreadsService';
@@ -91,6 +92,11 @@ export function GoodreadsScreen() {
       setActiveTab('LINK_CSV');
       return;
     }
+    const hasSecretKey = Boolean(connection.rssUrl && /[?&]key=/i.test(connection.rssUrl));
+    if (!hasSecretKey && activeTab === 'WEBVIEW' && detectedSignedIn) {
+      handleBringAllFromWebView();
+      return;
+    }
     try {
       setSyncingMsg('Connecting to Goodreads...');
       const res = await syncGoodreadsFromInput(target, (msg) => setSyncingMsg(msg));
@@ -98,6 +104,10 @@ export function GoodreadsScreen() {
       await finishImportAlert(res.imported, res.skippedDuplicates, res.enriched);
     } catch (e: any) {
       setSyncingMsg(null);
+      if (detectedSignedIn && activeTab === 'WEBVIEW') {
+        handleBringAllFromWebView();
+        return;
+      }
       Alert.alert(
         'Sync Needs Sign-In',
         e?.message || 'Could not fetch Goodreads feed. Try signing in via the Sign In & Auto-Sync tab.',
@@ -141,8 +151,46 @@ export function GoodreadsScreen() {
         const parsedRows: ParsedGoodreadsRow[] = rawRows
           .filter((r) => Boolean(r?.title))
           .map((r) => {
-            const readMs = r.dateReadText ? Date.parse(r.dateReadText) : NaN;
-            const addedMs = r.dateAddedText ? Date.parse(r.dateAddedText) : NaN;
+            const startedDates: number[] = (
+              Array.isArray(r.dateStartedList) && r.dateStartedList.length > 0
+                ? r.dateStartedList
+                : r.dateStartedText
+                  ? [r.dateStartedText]
+                  : []
+            )
+              .map((t: string) => parseGoodreadsDateText(t))
+              .filter((ms: number | undefined): ms is number => typeof ms === 'number');
+
+            const readDates: number[] = (
+              Array.isArray(r.dateReadList) && r.dateReadList.length > 0
+                ? r.dateReadList
+                : r.dateReadText
+                  ? [r.dateReadText]
+                  : []
+            )
+              .map((t: string) => parseGoodreadsDateText(t))
+              .filter((ms: number | undefined): ms is number => typeof ms === 'number');
+
+            const addedMs = parseGoodreadsDateText(r.dateAddedText);
+            const entryCount = Math.max(startedDates.length, readDates.length);
+            const readEntries: Array<{ startedAt?: number; finishedAt?: number }> = [];
+            for (let idx = 0; idx < entryCount; idx++) {
+              readEntries.push({
+                startedAt: startedDates[idx],
+                finishedAt: r.status === 'FINISHED' ? readDates[idx] : readDates[idx],
+              });
+            }
+
+            const startedAt = startedDates[0];
+            const finishedAt = r.status === 'FINISHED' ? readDates[0] : undefined;
+            const parsedCount = Number(r.readCount);
+            const readTimes =
+              Number.isFinite(parsedCount) && parsedCount > 0
+                ? parsedCount
+                : r.status === 'FINISHED'
+                  ? Math.max(1, readDates.length)
+                  : 0;
+
             return {
               title: String(r.title).trim(),
               author: String(r.author || 'Unknown Author').trim(),
@@ -152,17 +200,28 @@ export function GoodreadsScreen() {
               rating: typeof r.rating === 'number' && r.rating > 0 ? r.rating : undefined,
               review: r.review ? String(r.review) : undefined,
               coverUrl: r.coverUrl ? String(r.coverUrl) : undefined,
-              finishedAt: r.status === 'FINISHED' && !isNaN(readMs) ? readMs : undefined,
-              createdAt: !isNaN(addedMs) ? addedMs : undefined,
+              startedAt,
+              finishedAt,
+              createdAt: addedMs,
+              readTimes,
+              readEntries: readEntries.length > 0 ? readEntries : undefined,
               genres: Array.isArray(r.genres) ? r.genres : [],
             };
           });
 
         if (parsedRows.length === 0 && msg.rssUrl) {
-          // Fallback to extracted secret RSS URL if DOM table had no rows
           const rssRes = await syncGoodreadsFromInput(msg.rssUrl, (m) => setSyncingMsg(m));
           setSyncingMsg(null);
           await finishImportAlert(rssRes.imported, rssRes.skippedDuplicates, rssRes.enriched);
+          return;
+        }
+
+        if (parsedRows.length === 0) {
+          setSyncingMsg(null);
+          Alert.alert(
+            'No Books Found',
+            'Could not read books from your Goodreads shelves yet. Make sure you are signed in and try opening your "My Books" page in the browser below, then tap Bring All Books again (or import your CSV in Profile Link & CSV).'
+          );
           return;
         }
 
@@ -342,6 +401,8 @@ export function GoodreadsScreen() {
             <WebView<{}>
               ref={webViewRef}
               source={{ uri: webUrl }}
+              userAgent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+              scalesPageToFit
               javaScriptEnabled
               domStorageEnabled
               sharedCookiesEnabled

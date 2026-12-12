@@ -13,6 +13,7 @@ export interface CloudSyncAdapter {
 
 const SYNC_TABLES = [
   'books',
+  'book_reads',
   'reading_sessions',
   'goals',
   'collections',

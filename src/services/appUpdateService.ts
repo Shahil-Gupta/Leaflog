@@ -6,12 +6,16 @@ import { logDevWarning } from '../utils/devLog';
 const UPDATE_FEED_URL_KEY = 'leaflog_update_feed_url';
 const EVENT_DOWNLOAD_PROGRESS = 'LeafLogUpdateDownloadProgress';
 
+export const DEFAULT_GITHUB_RELEASE_URL =
+  'https://api.github.com/repos/Shahil-Gupta/leaflog-release-apk/releases/latest';
+
 export interface InstalledAppInfo {
   appName: string;
   packageName: string;
   versionName: string;
   versionCode: number;
   canInstallPackages: boolean;
+  supportedAbis?: string[];
 }
 
 export interface UpdateDownloadProgress {
@@ -20,11 +24,18 @@ export interface UpdateDownloadProgress {
   percent: number;
 }
 
+export interface ApkVerificationResult {
+  valid: boolean;
+  reason?: string;
+  versionName?: string;
+  versionCode?: number;
+}
+
 export type UpdateCheckStatus =
   | 'UP_TO_DATE'
   | 'UPDATE_AVAILABLE'
   | 'DIRECT_APK'
-  | 'NOT_CONFIGURED'
+  | 'NO_RELEASES'
   | 'ERROR';
 
 export interface UpdateCheckResult {
@@ -34,6 +45,7 @@ export interface UpdateCheckResult {
   latestVersion?: string;
   latestVersionCode?: number;
   apkUrl?: string;
+  apkName?: string;
   sizeBytes?: number;
   releaseNotes?: string;
   message: string;
@@ -52,9 +64,10 @@ export async function getInstalledAppInfo(): Promise<InstalledAppInfo> {
         return {
           appName: String(info.appName || 'LeafLog'),
           packageName: String(info.packageName || 'com.reading.leaflog'),
-          versionName: String(info.versionName || '1.0.0'),
+          versionName: normalizeVersionLabel(String(info.versionName || '1.0.0')) || '1.0.0',
           versionCode: Number(info.versionCode || 1),
           canInstallPackages: Boolean(info.canInstallPackages ?? true),
+          supportedAbis: Array.isArray(info.supportedAbis) ? info.supportedAbis : undefined,
         };
       }
     } catch (err) {
@@ -68,6 +81,7 @@ export async function getInstalledAppInfo(): Promise<InstalledAppInfo> {
     versionName: Constants.expoConfig?.version || '1.0.0',
     versionCode: 1,
     canInstallPackages: true,
+    supportedAbis: ['arm64-v8a'],
   };
 }
 
@@ -79,66 +93,141 @@ export async function getUpdateFeedUrl(): Promise<string> {
     logDevWarning('getUpdateFeedUrl', err);
   }
   const extraUrl = (Constants.expoConfig?.extra as any)?.updateFeedUrl;
-  return typeof extraUrl === 'string' ? extraUrl.trim() : '';
+  if (typeof extraUrl === 'string' && extraUrl.trim()) {
+    return extraUrl.trim();
+  }
+  return DEFAULT_GITHUB_RELEASE_URL;
 }
 
 export async function setUpdateFeedUrl(url: string): Promise<string> {
   const cleaned = url.trim();
-  if (!cleaned) {
+  if (!cleaned || cleaned === DEFAULT_GITHUB_RELEASE_URL) {
     await AsyncStorage.removeItem(UPDATE_FEED_URL_KEY);
-    return '';
+    return DEFAULT_GITHUB_RELEASE_URL;
   }
   await AsyncStorage.setItem(UPDATE_FEED_URL_KEY, cleaned);
   return cleaned;
 }
 
-function parseVersionParts(raw: string): number[] {
-  const cleaned = raw.trim().replace(/^v/i, '').split(/[-+]/)[0];
-  return cleaned.split('.').map((p) => {
-    const num = parseInt(p.replace(/[^\d]/g, ''), 10);
-    return Number.isFinite(num) ? num : 0;
-  });
+export function normalizeVersionLabel(raw: string): string {
+  return (raw || '').replace(/^v/i, '').trim();
+}
+
+/**
+ * Supports standard semver ("1.0.2") as well as lettered patch tags ("1.0.2a", "1.3.2s")
+ * and optional +build suffix ("1.0.2+3" -> compares base "1.0.2").
+ */
+export function parseVersionToNumber(vName: string): number {
+  const clean = normalizeVersionLabel(vName).split('+')[0].trim();
+  const match = clean.match(/^(\d+)(?:\.(\d+))?(?:\.(\d+))?([a-zA-Z])?/);
+  if (!match) return 0;
+
+  const major = parseInt(match[1], 10) || 0;
+  const minor = parseInt(match[2] || '0', 10) || 0;
+  const patch = parseInt(match[3] || '0', 10) || 0;
+  const suffixChar = match[4] ? match[4].toLowerCase().charCodeAt(0) - 96 : 0;
+  const clampedSuffix = suffixChar >= 1 && suffixChar <= 26 ? suffixChar : 0;
+
+  return major * 1_000_000 + minor * 10_000 + patch * 100 + clampedSuffix;
 }
 
 export function compareVersions(a: string, b: string): number {
-  const pa = parseVersionParts(a);
-  const pb = parseVersionParts(b);
-  const len = Math.max(pa.length, pb.length);
-  for (let i = 0; i < len; i++) {
-    const va = pa[i] || 0;
-    const vb = pb[i] || 0;
-    if (va > vb) return 1;
-    if (va < vb) return -1;
-  }
+  const va = parseVersionToNumber(a);
+  const vb = parseVersionToNumber(b);
+  if (va > vb) return 1;
+  if (va < vb) return -1;
   return 0;
 }
 
-function pickApkAsset(assets: any[]): { url?: string; size?: number } {
+function extractVersionCodeFromText(...sources: Array<string | undefined>): number | undefined {
+  for (const text of sources) {
+    if (!text) continue;
+    const plusMatch = text.match(/\+(\d+)\b/);
+    if (plusMatch) {
+      const n = parseInt(plusMatch[1], 10);
+      if (Number.isFinite(n) && n > 0) return n;
+    }
+    const labelMatch = text.match(/(?:versionCode|version_code|buildNumber|build)\s*[:=#]\s*(\d+)/i);
+    if (labelMatch) {
+      const n = parseInt(labelMatch[1], 10);
+      if (Number.isFinite(n) && n > 0) return n;
+    }
+    const parenMatch = text.match(/\((\d+)\)/);
+    if (parenMatch) {
+      const n = parseInt(parenMatch[1], 10);
+      if (Number.isFinite(n) && n > 0) return n;
+    }
+  }
+  return undefined;
+}
+
+function pickApkAsset(
+  assets: any[],
+  supportedAbis: string[] = []
+): { url?: string; name?: string; size?: number; versionJsonUrl?: string } {
   if (!Array.isArray(assets) || assets.length === 0) return {};
-  const apks = assets.filter(
-    (a) => typeof a?.browser_download_url === 'string' && a.browser_download_url.toLowerCase().endsWith('.apk')
+
+  const versionJsonAsset = assets.find(
+    (a) => typeof a?.name === 'string' && a.name.toLowerCase() === 'version.json'
   );
-  if (apks.length === 0) return {};
+  const versionJsonUrl =
+    typeof versionJsonAsset?.browser_download_url === 'string'
+      ? versionJsonAsset.browser_download_url
+      : undefined;
+
+  const apks = assets.filter(
+    (a) =>
+      typeof a?.browser_download_url === 'string' &&
+      String(a.name || a.browser_download_url).toLowerCase().endsWith('.apk')
+  );
+  if (apks.length === 0) return { versionJsonUrl };
+
+  for (const abi of supportedAbis) {
+    const cleanAbi = (abi || '').toLowerCase().trim();
+    if (!cleanAbi) continue;
+    const exactMatch = apks.find((a) =>
+      String(a.name || a.browser_download_url).toLowerCase().includes(cleanAbi)
+    );
+    if (exactMatch) {
+      return {
+        url: exactMatch.browser_download_url,
+        name: exactMatch.name,
+        size: typeof exactMatch.size === 'number' ? exactMatch.size : undefined,
+        versionJsonUrl,
+      };
+    }
+    if (cleanAbi === 'arm64-v8a') {
+      const arm64Match = apks.find((a) =>
+        String(a.name || a.browser_download_url).toLowerCase().includes('arm64')
+      );
+      if (arm64Match) {
+        return {
+          url: arm64Match.browser_download_url,
+          name: arm64Match.name,
+          size: typeof arm64Match.size === 'number' ? arm64Match.size : undefined,
+          versionJsonUrl,
+        };
+      }
+    }
+  }
+
   const arm64 = apks.find((a) => /arm64/i.test(String(a.name || a.browser_download_url)));
-  const chosen = arm64 || apks[0];
+  const universal = apks.find((a) => /universal/i.test(String(a.name || a.browser_download_url)));
+  const chosen = arm64 || universal || apks[0];
   return {
     url: chosen.browser_download_url,
+    name: chosen.name,
     size: typeof chosen.size === 'number' ? chosen.size : undefined,
+    versionJsonUrl,
   };
 }
 
 export async function checkForAppUpdate(overrideUrl?: string): Promise<UpdateCheckResult> {
   const installed = await getInstalledAppInfo();
-  const feedUrl = overrideUrl !== undefined ? overrideUrl.trim() : await getUpdateFeedUrl();
-
-  if (!feedUrl) {
-    return {
-      status: 'NOT_CONFIGURED',
-      installed,
-      feedUrl: '',
-      message: `You are running LeafLog v${installed.versionName} (Build ${installed.versionCode}). Add an update manifest URL or direct APK link below to check & download updates in-app.`,
-    };
-  }
+  const feedUrl =
+    overrideUrl !== undefined
+      ? overrideUrl.trim() || DEFAULT_GITHUB_RELEASE_URL
+      : await getUpdateFeedUrl();
 
   if (!/^https?:\/\//i.test(feedUrl)) {
     return {
@@ -183,6 +272,17 @@ export async function checkForAppUpdate(overrideUrl?: string): Promise<UpdateChe
       },
       10000
     );
+
+    if (res.status === 404 && feedUrl.includes('api.github.com/repos/')) {
+      return {
+        status: 'NO_RELEASES',
+        installed,
+        feedUrl,
+        message:
+          'No release published yet in Shahil-Gupta/leaflog-release-apk. Publish a GitHub Release with your arm64-v8a APK to enable 1-tap updates.',
+      };
+    }
+
     if (!res.ok) {
       return {
         status: 'ERROR',
@@ -197,19 +297,46 @@ export async function checkForAppUpdate(overrideUrl?: string): Promise<UpdateChe
     let latestVersion: string | undefined;
     let latestVersionCode: number | undefined;
     let apkUrl: string | undefined;
+    let apkName: string | undefined;
     let sizeBytes: number | undefined;
     let releaseNotes: string | undefined;
 
     if (typeof data?.tag_name === 'string' || Array.isArray(data?.assets)) {
-      latestVersion = String(data.tag_name || data.name || '').replace(/^v/i, '');
-      const asset = pickApkAsset(data.assets);
+      const rawTag = String(data.tag_name || data.name || '');
+      latestVersion = normalizeVersionLabel(rawTag).split('+')[0].replace(/\(.*\)$/, '').trim();
+
+      const asset = pickApkAsset(data.assets || [], installed.supportedAbis || ['arm64-v8a']);
       apkUrl = asset.url;
+      apkName = asset.name;
       sizeBytes = asset.size;
       releaseNotes = typeof data.body === 'string' ? data.body.trim() : undefined;
+
+      // Support version.json inside the release assets for explicit versionCode + versionName control
+      if (asset.versionJsonUrl) {
+        try {
+          const vRes = await fetchWithTimeout(asset.versionJsonUrl, {}, 5000);
+          if (vRes.ok) {
+            const vJson = await vRes.json();
+            const jsonVer = vJson?.versionName || vJson?.version;
+            if (jsonVer) latestVersion = normalizeVersionLabel(String(jsonVer));
+            const jsonCode = Number(vJson?.versionCode ?? vJson?.buildNumber ?? vJson?.build);
+            if (Number.isFinite(jsonCode) && jsonCode > 0) latestVersionCode = jsonCode;
+            if (!releaseNotes && typeof vJson?.releaseNotes === 'string') {
+              releaseNotes = vJson.releaseNotes.trim();
+            }
+          }
+        } catch (err) {
+          logDevWarning('fetchReleaseVersionJson', err);
+        }
+      }
+
+      if (latestVersionCode === undefined) {
+        latestVersionCode = extractVersionCodeFromText(rawTag, data.name, releaseNotes);
+      }
     } else {
-      latestVersion = String(
-        data.version || data.versionName || data.latestVersion || ''
-      ).replace(/^v/i, '');
+      latestVersion = normalizeVersionLabel(
+        String(data.version || data.versionName || data.latestVersion || '')
+      );
       const rawCode = data.versionCode ?? data.buildNumber ?? data.build;
       if (rawCode !== undefined && rawCode !== null) {
         const parsedCode = Number(rawCode);
@@ -226,11 +353,10 @@ export async function checkForAppUpdate(overrideUrl?: string): Promise<UpdateChe
     }
 
     const versionCmp = latestVersion ? compareVersions(latestVersion, installed.versionName) : 0;
+    const codeIsNewer =
+      latestVersionCode !== undefined && latestVersionCode > installed.versionCode;
     const isNewer =
-      versionCmp > 0 ||
-      (versionCmp === 0 &&
-        latestVersionCode !== undefined &&
-        latestVersionCode > installed.versionCode);
+      Boolean(apkUrl) && (versionCmp > 0 || (versionCmp >= 0 && codeIsNewer));
 
     if (isNewer) {
       return {
@@ -240,9 +366,12 @@ export async function checkForAppUpdate(overrideUrl?: string): Promise<UpdateChe
         latestVersion,
         latestVersionCode,
         apkUrl,
+        apkName,
         sizeBytes,
         releaseNotes,
-        message: releaseNotes || `LeafLog v${latestVersion} is available to download and install.`,
+        message:
+          releaseNotes ||
+          `LeafLog v${latestVersion}${latestVersionCode ? ` (Build ${latestVersionCode})` : ''} is available to download and install.`,
       };
     }
 
@@ -253,9 +382,11 @@ export async function checkForAppUpdate(overrideUrl?: string): Promise<UpdateChe
       latestVersion: latestVersion || installed.versionName,
       latestVersionCode: latestVersionCode ?? installed.versionCode,
       apkUrl,
+      apkName,
       sizeBytes,
       releaseNotes,
-      message: 'You are enjoying the latest version of LeafLog with all current features & improvements.',
+      message:
+        'You are enjoying the latest version of LeafLog with all current features & improvements.',
     };
   } catch (err: any) {
     return {
@@ -264,6 +395,28 @@ export async function checkForAppUpdate(overrideUrl?: string): Promise<UpdateChe
       feedUrl,
       message: err?.message || 'Could not reach the update server.',
     };
+  }
+}
+
+export async function verifyDownloadedApk(filePath: string): Promise<ApkVerificationResult> {
+  const native = getNativeModule();
+  if (Platform.OS !== 'android' || !native?.verifyApkFile) {
+    return { valid: true };
+  }
+  try {
+    return await native.verifyApkFile(filePath);
+  } catch (err: any) {
+    return { valid: false, reason: err?.message || 'Could not verify downloaded APK.' };
+  }
+}
+
+export async function canInstallApkPackages(): Promise<boolean> {
+  const native = getNativeModule();
+  if (Platform.OS !== 'android' || !native?.canInstallPackages) return true;
+  try {
+    return Boolean(await native.canInstallPackages());
+  } catch {
+    return false;
   }
 }
 

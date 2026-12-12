@@ -6,6 +6,7 @@ import {
   BookCollection,
   BookCriterionRating,
   BookFormat,
+  BookReadRecord,
   BookStatus,
   DEFAULT_COLLECTION_IDS,
   Goal,
@@ -104,6 +105,19 @@ function mapSessionRow(r: any): ReadingSession {
     syncDate: r.syncDate,
     isDeleted: Boolean(r.isDeleted),
     syncStatus: r.syncStatus,
+  };
+}
+
+function mapReadRecordRow(r: any): BookReadRecord {
+  return {
+    localId: r.localId,
+    bookId: r.bookId,
+    startedAt: r.startedAt ?? undefined,
+    finishedAt: r.finishedAt ?? undefined,
+    createdAt: r.createdAt,
+    syncDate: r.syncDate,
+    isDeleted: Boolean(r.isDeleted),
+    syncStatus: (r.syncStatus as SyncStatus) || 'PENDING_UPLOAD',
   };
 }
 
@@ -301,15 +315,25 @@ export async function upsertBookWithDb(
   const optionalField = <K extends keyof Book>(key: K): Book[K] | undefined =>
     hasOwn(input, key) ? (input[key] as Book[K] | undefined) : existing?.[key];
 
+  const explicitFinishedAt = hasOwn(input, 'finishedAt')
+    ? input.finishedAt
+    : existing?.finishedAt;
   const finishedAt =
-    status === 'FINISHED'
-      ? (hasOwn(input, 'finishedAt') ? input.finishedAt : existing?.finishedAt) ?? now
-      : hasOwn(input, 'finishedAt') && input.finishedAt !== undefined
-        ? input.finishedAt
-        : existing?.finishedAt;
+    status === 'FINISHED' &&
+    explicitFinishedAt == null &&
+    !hasOwn(input, 'finishedAt') &&
+    existing?.status !== 'FINISHED'
+      ? now
+      : explicitFinishedAt;
 
-  const startedAtRaw = optionalField('startedAt');
-  const startedAt = startedAtRaw ?? (status === 'READING' ? now : undefined);
+  const explicitStartedAt = optionalField('startedAt');
+  const startedAt =
+    status === 'READING' &&
+    explicitStartedAt == null &&
+    !hasOwn(input, 'startedAt') &&
+    existing?.status !== 'READING'
+      ? now
+      : explicitStartedAt;
 
   const bookToStore: Book = {
     localId,
@@ -338,7 +362,10 @@ export async function upsertBookWithDb(
     isPercentageMode: input.isPercentageMode ?? existing?.isPercentageMode ?? false,
     totalAudioMs: input.totalAudioMs ?? existing?.totalAudioMs ?? 0,
     currentAudioMs: input.currentAudioMs ?? existing?.currentAudioMs ?? 0,
-    readTimes: input.readTimes ?? existing?.readTimes ?? 0,
+    readTimes:
+      input.readTimes ??
+      existing?.readTimes ??
+      (status === 'FINISHED' ? 1 : 0),
     createdAt: existing?.createdAt ?? input.createdAt ?? now,
     startedAt,
     finishedAt,
@@ -444,6 +471,59 @@ export async function upsertBookWithDb(
 
   if (!existing) {
     await appendBookIfMissingWithDb(db, bookToStore.localId);
+    if (
+      bookToStore.startedAt != null ||
+      bookToStore.finishedAt != null ||
+      bookToStore.status === 'FINISHED' ||
+      bookToStore.status === 'READING'
+    ) {
+      await db.runAsync(
+        `INSERT INTO book_reads (localId, bookId, startedAt, finishedAt, createdAt, syncDate, isDeleted, syncStatus)
+         VALUES (?, ?, ?, ?, ?, ?, 0, 'PENDING_UPLOAD')`,
+        [
+          generateUuid(),
+          bookToStore.localId,
+          bookToStore.startedAt ?? null,
+          bookToStore.finishedAt ?? null,
+          bookToStore.createdAt,
+          now,
+        ]
+      );
+    }
+  } else if (
+    bookToStore.startedAt != null ||
+    bookToStore.finishedAt != null ||
+    bookToStore.status === 'FINISHED' ||
+    bookToStore.status === 'READING'
+  ) {
+    const anyReadRow = await db.getFirstAsync<{ localId: string }>(
+      `SELECT localId FROM book_reads WHERE bookId = ? LIMIT 1`,
+      [bookToStore.localId]
+    );
+    const activeReadRow = anyReadRow
+      ? await db.getFirstAsync<{ localId: string }>(
+          `SELECT localId FROM book_reads WHERE bookId = ? AND isDeleted = 0 LIMIT 1`,
+          [bookToStore.localId]
+        )
+      : null;
+    const transitionedIntoActiveStatus =
+      existing.status !== bookToStore.status &&
+      (bookToStore.status === 'FINISHED' || bookToStore.status === 'READING');
+
+    if (!anyReadRow || (!activeReadRow && transitionedIntoActiveStatus)) {
+      await db.runAsync(
+        `INSERT INTO book_reads (localId, bookId, startedAt, finishedAt, createdAt, syncDate, isDeleted, syncStatus)
+         VALUES (?, ?, ?, ?, ?, ?, 0, 'PENDING_UPLOAD')`,
+        [
+          generateUuid(),
+          bookToStore.localId,
+          bookToStore.startedAt ?? null,
+          bookToStore.finishedAt ?? null,
+          bookToStore.createdAt,
+          now,
+        ]
+      );
+    }
   }
 
   return {
@@ -453,6 +533,105 @@ export async function upsertBookWithDb(
       localSpinePath: resolveLocalImageUri(bookToStore.localSpinePath),
     },
     filesToDelete,
+  };
+}
+
+export async function getReadRecordsWithDb(
+  db: SQLite.SQLiteDatabase,
+  bookId: string
+): Promise<BookReadRecord[]> {
+  const rows = await db.getAllAsync(
+    `SELECT * FROM book_reads
+     WHERE bookId = ? AND isDeleted = 0
+     ORDER BY COALESCE(finishedAt, startedAt, createdAt) ASC, createdAt ASC`,
+    [bookId]
+  );
+  return rows.map(mapReadRecordRow);
+}
+
+export async function insertReadRecordWithDb(
+  db: SQLite.SQLiteDatabase,
+  bookId: string,
+  entry: { startedAt?: number; finishedAt?: number; createdAt?: number }
+): Promise<BookReadRecord> {
+  const now = Date.now();
+  const record: BookReadRecord = {
+    localId: generateUuid(),
+    bookId,
+    startedAt: entry.startedAt ?? undefined,
+    finishedAt: entry.finishedAt ?? undefined,
+    createdAt: entry.createdAt ?? now,
+    syncDate: now,
+    isDeleted: false,
+    syncStatus: 'PENDING_UPLOAD',
+  };
+  await db.runAsync(
+    `INSERT INTO book_reads (localId, bookId, startedAt, finishedAt, createdAt, syncDate, isDeleted, syncStatus)
+     VALUES (?, ?, ?, ?, ?, ?, 0, 'PENDING_UPLOAD')`,
+    [
+      record.localId,
+      record.bookId,
+      record.startedAt ?? null,
+      record.finishedAt ?? null,
+      record.createdAt,
+      record.syncDate,
+    ]
+  );
+  return record;
+}
+
+export async function syncBookReadSummaryWithDb(
+  db: SQLite.SQLiteDatabase,
+  bookId: string,
+  options?: { clearWhenEmpty?: boolean }
+): Promise<Book | null> {
+  const book = await getBookByIdWithDb(db, bookId);
+  if (!book) return null;
+
+  const records = await getReadRecordsWithDb(db, bookId);
+  if (records.length === 0 && !options?.clearWhenEmpty) {
+    return book;
+  }
+
+  const now = Date.now();
+
+  let nextStartedAt: number | undefined;
+  let nextFinishedAt: number | undefined;
+  let nextReadTimes = 0;
+
+  if (records.length > 0) {
+    const finishedCount = records.filter((r) => r.finishedAt != null).length;
+    nextReadTimes =
+      finishedCount > 0 ? finishedCount : book.status === 'FINISHED' ? 1 : 0;
+
+    const latest = records[records.length - 1];
+    const latestWithStart = [...records].reverse().find((r) => r.startedAt != null);
+    const latestWithFinish = [...records].reverse().find((r) => r.finishedAt != null);
+
+    nextStartedAt = latest.startedAt ?? latestWithStart?.startedAt;
+    nextFinishedAt = latest.finishedAt ?? latestWithFinish?.finishedAt;
+  }
+
+  await db.runAsync(
+    `UPDATE books
+     SET startedAt = ?, finishedAt = ?, readTimes = ?, syncDate = ?, syncStatus = 'PENDING_UPLOAD'
+     WHERE localId = ?`,
+    [
+      nextStartedAt ?? null,
+      nextFinishedAt ?? null,
+      nextReadTimes,
+      now,
+      bookId,
+    ]
+  );
+
+  return {
+    ...book,
+    startedAt: nextStartedAt,
+    finishedAt: nextFinishedAt,
+    readTimes: nextReadTimes,
+    syncDate: now,
+    syncStatus: 'PENDING_UPLOAD',
   };
 }
 
@@ -867,6 +1046,10 @@ export const BookRepo = {
         `UPDATE ratings SET isDeleted = 1, syncDate = ?, syncStatus = 'PENDING_DELETE' WHERE bookId = ? AND isDeleted = 0`,
         [now, localId]
       );
+      await txn.runAsync(
+        `UPDATE book_reads SET isDeleted = 1, syncDate = ?, syncStatus = 'PENDING_DELETE' WHERE bookId = ? AND isDeleted = 0`,
+        [now, localId]
+      );
 
       const media: string[] = [];
       if (bookRow?.localCoverPath) media.push(bookRow.localCoverPath);
@@ -880,6 +1063,183 @@ export const BookRepo = {
     for (const filePath of filesToDelete) {
       deleteLocalMediaIfExists(filePath);
     }
+  },
+
+  async getAllReadRecords(): Promise<BookReadRecord[]> {
+    const db = await getDb();
+    const rows = await db.getAllAsync(
+      `SELECT * FROM book_reads
+       WHERE isDeleted = 0
+       ORDER BY COALESCE(finishedAt, startedAt, createdAt) ASC, createdAt ASC`
+    );
+    return rows.map(mapReadRecordRow);
+  },
+
+  async getReadRecords(bookId: string): Promise<BookReadRecord[]> {
+    const db = await getDb();
+    return getReadRecordsWithDb(db, bookId);
+  },
+
+  async addReadRecord(
+    bookId: string,
+    entry: { startedAt?: number; finishedAt?: number }
+  ): Promise<{ book: Book; records: BookReadRecord[] }> {
+    return runInDbTransaction(async (txn) => {
+      await insertReadRecordWithDb(txn, bookId, entry);
+      const book = await syncBookReadSummaryWithDb(txn, bookId);
+      if (!book) throw new Error('Book not found');
+      const records = await getReadRecordsWithDb(txn, bookId);
+      return { book, records };
+    });
+  },
+
+  async updateReadRecord(
+    localId: string,
+    entry: { startedAt?: number | null; finishedAt?: number | null }
+  ): Promise<{ book: Book; records: BookReadRecord[] }> {
+    return runInDbTransaction(async (txn) => {
+      const existing: any = await txn.getFirstAsync(
+        `SELECT * FROM book_reads WHERE localId = ? AND isDeleted = 0`,
+        [localId]
+      );
+      if (!existing) throw new Error('Read record not found');
+      const now = Date.now();
+      const nextStarted = hasOwn(entry, 'startedAt')
+        ? entry.startedAt ?? null
+        : existing.startedAt ?? null;
+      const nextFinished = hasOwn(entry, 'finishedAt')
+        ? entry.finishedAt ?? null
+        : existing.finishedAt ?? null;
+
+      await txn.runAsync(
+        `UPDATE book_reads
+         SET startedAt = ?, finishedAt = ?, syncDate = ?, syncStatus = 'PENDING_UPLOAD'
+         WHERE localId = ?`,
+        [nextStarted, nextFinished, now, localId]
+      );
+
+      const book = await syncBookReadSummaryWithDb(txn, existing.bookId);
+      if (!book) throw new Error('Book not found');
+      const records = await getReadRecordsWithDb(txn, existing.bookId);
+      return { book, records };
+    });
+  },
+
+  async deleteReadRecord(
+    localId: string
+  ): Promise<{ book: Book; records: BookReadRecord[] }> {
+    return runInDbTransaction(async (txn) => {
+      const existing: any = await txn.getFirstAsync(
+        `SELECT bookId FROM book_reads WHERE localId = ? AND isDeleted = 0`,
+        [localId]
+      );
+      if (!existing) throw new Error('Read record not found');
+      const now = Date.now();
+      await txn.runAsync(
+        `UPDATE book_reads SET isDeleted = 1, syncDate = ?, syncStatus = 'PENDING_DELETE' WHERE localId = ?`,
+        [now, localId]
+      );
+      const book = await syncBookReadSummaryWithDb(txn, existing.bookId, {
+        clearWhenEmpty: true,
+      });
+      if (!book) throw new Error('Book not found');
+      const records = await getReadRecordsWithDb(txn, existing.bookId);
+      return { book, records };
+    });
+  },
+
+  async replaceReadRecords(
+    bookId: string,
+    entries: Array<{ startedAt?: number; finishedAt?: number }>
+  ): Promise<{ book: Book; records: BookReadRecord[] }> {
+    return runInDbTransaction(async (txn) => {
+      const now = Date.now();
+      await txn.runAsync(
+        `UPDATE book_reads SET isDeleted = 1, syncDate = ?, syncStatus = 'PENDING_DELETE' WHERE bookId = ? AND isDeleted = 0`,
+        [now, bookId]
+      );
+      for (const entry of entries) {
+        await insertReadRecordWithDb(txn, bookId, entry);
+      }
+      const book = await syncBookReadSummaryWithDb(txn, bookId, {
+        clearWhenEmpty: true,
+      });
+      if (!book) throw new Error('Book not found');
+      const records = await getReadRecordsWithDb(txn, bookId);
+      return { book, records };
+    });
+  },
+
+  async markFinished(
+    bookId: string,
+    finishedAt = Date.now()
+  ): Promise<{ book: Book; records: BookReadRecord[] }> {
+    return runInDbTransaction(async (txn) => {
+      const existing = await getBookByIdWithDb(txn, bookId);
+      if (!existing) throw new Error('Book not found');
+
+      const records = await getReadRecordsWithDb(txn, bookId);
+      const openRecord = [...records].reverse().find((r) => r.finishedAt == null);
+      if (openRecord) {
+        await txn.runAsync(
+          `UPDATE book_reads
+           SET startedAt = ?, finishedAt = ?, syncDate = ?, syncStatus = 'PENDING_UPLOAD'
+           WHERE localId = ?`,
+          [
+            openRecord.startedAt ?? existing.startedAt ?? finishedAt,
+            finishedAt,
+            Date.now(),
+            openRecord.localId,
+          ]
+        );
+      } else {
+        await insertReadRecordWithDb(txn, bookId, {
+          startedAt: existing.startedAt ?? finishedAt,
+          finishedAt,
+        });
+      }
+
+      await upsertBookWithDb(txn, {
+        ...existing,
+        status: 'FINISHED',
+        currentPage:
+          existing.totalPages > 0 ? existing.totalPages : existing.currentPage,
+        finishedAt,
+      });
+
+      const synced = await syncBookReadSummaryWithDb(txn, bookId);
+      if (!synced) throw new Error('Book not found');
+      const nextRecords = await getReadRecordsWithDb(txn, bookId);
+      return { book: synced, records: nextRecords };
+    });
+  },
+
+  async restartReading(
+    bookId: string,
+    startedAt = Date.now()
+  ): Promise<{ book: Book; records: BookReadRecord[] }> {
+    return runInDbTransaction(async (txn) => {
+      const existing = await getBookByIdWithDb(txn, bookId);
+      if (!existing) throw new Error('Book not found');
+
+      const records = await getReadRecordsWithDb(txn, bookId);
+      const hasOpenRecord = records.some((r) => r.finishedAt == null);
+      if (!hasOpenRecord) {
+        await insertReadRecordWithDb(txn, bookId, { startedAt });
+      }
+
+      await upsertBookWithDb(txn, {
+        ...existing,
+        status: 'READING',
+        currentPage: 0,
+        startedAt,
+      });
+
+      const synced = await syncBookReadSummaryWithDb(txn, bookId);
+      if (!synced) throw new Error('Book not found');
+      const nextRecords = await getReadRecordsWithDb(txn, bookId);
+      return { book: synced, records: nextRecords };
+    });
   },
 };
 

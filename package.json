@@ -7,7 +7,8 @@
     "android": "expo run:android",
     "ios": "expo run:ios",
     "web": "expo start --web",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "release:apk": "powershell -ExecutionPolicy Bypass -File scripts/publish-release.ps1"
   },
   "dependencies": {
     "@expo/vector-icons": "^15.0.2",

@@ -72,7 +72,6 @@ function upgradeGoodreadsCoverUrl(url?: string): string | undefined {
   if (!url) return undefined;
   const trimmed = url.trim();
   if (!trimmed || trimmed.includes('nophoto')) return undefined;
-  // Upgrade Goodreads thumbnail suffixes like ._SX50_ or ._SY75_ to larger cover
   return trimmed
     .replace(/\._S[XY]\d+_\./g, '.')
     .replace(/\._S[XY]\d+_/g, '');
@@ -87,6 +86,16 @@ function mapShelfToStatus(shelvesRaw?: string, fallbackShelf?: string): BookStat
   if (tokens.includes('read')) return 'FINISHED';
   if (tokens.includes('to-read')) return 'TO_READ';
   return 'TO_READ';
+}
+
+export function parseGoodreadsDateText(raw?: string): number | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw.replace(/\s+/g, ' ').trim();
+  if (!cleaned || /^not set$/i.test(cleaned) || /^none$/i.test(cleaned) || cleaned === '-') {
+    return undefined;
+  }
+  const ms = Date.parse(cleaned);
+  return Number.isFinite(ms) ? ms : undefined;
 }
 
 export function parseGoodreadsRssXml(
@@ -123,9 +132,14 @@ export function parseGoodreadsRssXml(
       .slice(0, 4);
 
     const readAtStr = extractXmlTag(itemXml, 'user_read_at');
+    const startedAtStr = extractXmlTag(itemXml, 'user_date_started');
     const addedAtStr = extractXmlTag(itemXml, 'user_date_added');
-    const readAtMs = readAtStr ? Date.parse(readAtStr) : NaN;
-    const addedAtMs = addedAtStr ? Date.parse(addedAtStr) : NaN;
+    const readCountStr = extractXmlTag(itemXml, 'read_count');
+
+    const readAtMs = parseGoodreadsDateText(readAtStr);
+    const startedAtMs = parseGoodreadsDateText(startedAtStr);
+    const addedAtMs = parseGoodreadsDateText(addedAtStr);
+    const parsedReadCount = readCountStr ? parseInt(readCountStr, 10) : NaN;
 
     const coverUrl = upgradeGoodreadsCoverUrl(
       extractXmlTag(itemXml, 'book_large_image_url') ||
@@ -134,6 +148,11 @@ export function parseGoodreadsRssXml(
     );
 
     const publishedDate = extractXmlTag(itemXml, 'book_published');
+
+    const readEntries =
+      startedAtMs || (status === 'FINISHED' && readAtMs)
+        ? [{ startedAt: startedAtMs, finishedAt: status === 'FINISHED' ? readAtMs : undefined }]
+        : undefined;
 
     items.push({
       title,
@@ -144,8 +163,16 @@ export function parseGoodreadsRssXml(
       rating: ratingVal > 0 ? ratingVal : undefined,
       review,
       publishedDate,
-      finishedAt: status === 'FINISHED' && !isNaN(readAtMs) ? readAtMs : undefined,
-      createdAt: !isNaN(addedAtMs) ? addedAtMs : undefined,
+      startedAt: startedAtMs,
+      finishedAt: status === 'FINISHED' ? readAtMs : undefined,
+      createdAt: addedAtMs,
+      readTimes:
+        Number.isFinite(parsedReadCount) && parsedReadCount > 0
+          ? parsedReadCount
+          : status === 'FINISHED'
+            ? 1
+            : 0,
+      readEntries,
       genres: customGenres,
       coverUrl,
     });
@@ -309,7 +336,7 @@ export const GOODREADS_DETECT_USER_JS = `
       if (rssMatch) rssUrl = rssMatch[0];
     }
 
-    var nameEl = document.querySelector('.siteHeader__profileLink img, .userName, h1.userProfileName');
+    var nameEl = document.querySelector('.siteHeader__profileLink img, .userName, h1.userProfileName, a.siteHeader__personalNavLink');
     var accountName = nameEl ? (nameEl.getAttribute('alt') || nameEl.textContent || '').trim() : null;
 
     var signedIn = !isLoginPage && (
@@ -335,9 +362,9 @@ export const GOODREADS_DETECT_USER_JS = `
 `;
 
 /**
- * Injected when user taps "Bring All My Books" inside the signed-in Goodreads WebView.
- * Runs authenticated fetches across shelves (and discovers secret RSS URL if present)
- * so both public & private Goodreads accounts sync completely.
+ * Injected when user taps "Bring All Books" inside the signed-in Goodreads WebView.
+ * Supports desktop shelf table (#booksBody), mobile shelf cards, and authenticated RSS XML
+ * inside the WebView cookie jar so both public & private accounts sync reliably.
  */
 export const GOODREADS_EXTRACT_ALL_BOOKS_JS = `
 (async function() {
@@ -370,7 +397,15 @@ export const GOODREADS_EXTRACT_ALL_BOOKS_JS = `
     }
 
     if (!userId) {
-      post({ type: 'GR_ERROR', message: 'Please finish signing in to your Goodreads account first, then tap Bring All My Books.' });
+      var homeLinks = document.querySelectorAll('a[href*="/user/show/"], a[href*="/review/list/"]');
+      for (var hl = 0; hl < homeLinks.length; hl++) {
+        var hm = (homeLinks[hl].getAttribute('href') || '').match(/(?:user\\/show|review\\/list)\\/(\\d+)/i);
+        if (hm) { userId = hm[1]; break; }
+      }
+    }
+
+    if (!userId) {
+      post({ type: 'GR_ERROR', message: 'Please finish signing in to your Goodreads account first, then tap Bring All Books.' });
       return;
     }
 
@@ -384,11 +419,38 @@ export const GOODREADS_EXTRACT_ALL_BOOKS_JS = `
     var allRows = [];
     var seen = {};
 
+    function extractDateTexts(cell) {
+      if (!cell) return [];
+      var spans = cell.querySelectorAll('.date_started_value, .date_read_value, span, div');
+      var list = [];
+      if (spans && spans.length > 0) {
+        for (var i = 0; i < spans.length; i++) {
+          var t = (spans[i].textContent || '').replace(/\\s+/g, ' ').trim();
+          if (t && t.length >= 4 && !/not set/i.test(t) && !/edit/i.test(t) && list.indexOf(t) === -1) {
+            list.push(t);
+          }
+        }
+      }
+      if (list.length === 0) {
+        var raw = (cell.textContent || '').replace(/\\s+/g, ' ').trim();
+        if (raw && !/not set/i.test(raw)) list.push(raw);
+      }
+      return list;
+    }
+
+    function addRow(rowObj) {
+      if (!rowObj || !rowObj.title) return;
+      var uniqKey = rowObj.isbn || (rowObj.title.toLowerCase() + '|' + (rowObj.author || '').toLowerCase());
+      if (seen[uniqKey]) return;
+      seen[uniqKey] = true;
+      allRows.push(rowObj);
+    }
+
     for (var s = 0; s < shelves.length; s++) {
       var shelf = shelves[s];
-      for (var page = 1; page <= 8; page++) {
+      for (var page = 1; page <= 10; page++) {
         post({ type: 'GR_PROGRESS', message: 'Reading "' + shelf.key + '" shelf (page ' + page + ')...' });
-        var listUrl = 'https://www.goodreads.com/review/list/' + userId + '?shelf=' + shelf.key + '&per_page=100&page=' + page + '&print=true';
+        var listUrl = 'https://www.goodreads.com/review/list/' + userId + '?shelf=' + shelf.key + '&per_page=100&page=' + page + '&view=table&print=true';
         var resp = await fetchText(listUrl);
         if (!rssUrl) {
           var rm2 = resp.text.match(/https?:\\/\\/www\\.goodreads\\.com\\/review\\/list_rss\\/[^"'\\s<>]+/i);
@@ -401,70 +463,157 @@ export const GOODREADS_EXTRACT_ALL_BOOKS_JS = `
           if (nameMatch) accountName = nameMatch[1].trim();
         }
 
-        var trs = doc.querySelectorAll('#booksBody tr.bookalike, table#books tbody tr.review');
-        if (!trs || trs.length === 0) break;
+        // 1) Desktop Goodreads shelf table
+        var trs = doc.querySelectorAll('#booksBody tr.bookalike, table#books tbody tr.review, table#books tr.bookalike');
+        var pageCountFound = 0;
 
-        for (var r = 0; r < trs.length; r++) {
-          var tr = trs[r];
-          var titleEl = tr.querySelector('td.field.title .value a, td.title a');
-          var title = titleEl ? (titleEl.getAttribute('title') || titleEl.textContent || '').replace(/\\s+/g, ' ').trim() : '';
-          if (!title) continue;
+        if (trs && trs.length > 0) {
+          pageCountFound = trs.length;
+          for (var r = 0; r < trs.length; r++) {
+            var tr = trs[r];
+            var titleEl = tr.querySelector('td.field.title .value a, td.title a');
+            var title = titleEl ? (titleEl.getAttribute('title') || titleEl.textContent || '').replace(/\\s+/g, ' ').trim() : '';
+            if (!title) continue;
 
-          var authorEl = tr.querySelector('td.field.author .value a, td.author a');
-          var author = authorEl ? (authorEl.textContent || '').replace(/\\s+/g, ' ').trim() : 'Unknown Author';
+            var authorEl = tr.querySelector('td.field.author .value a, td.author a');
+            var author = authorEl ? (authorEl.textContent || '').replace(/\\s+/g, ' ').trim() : 'Unknown Author';
 
-          var isbn13El = tr.querySelector('td.field.isbn13 .value');
-          var isbnEl = tr.querySelector('td.field.isbn .value');
-          var isbnRaw = (isbn13El ? isbn13El.textContent : '') || (isbnEl ? isbnEl.textContent : '');
-          var isbn = isbnRaw.replace(/[^0-9Xx]/g, '').trim() || undefined;
+            var isbn13El = tr.querySelector('td.field.isbn13 .value');
+            var isbnEl = tr.querySelector('td.field.isbn .value');
+            var isbnRaw = (isbn13El ? isbn13El.textContent : '') || (isbnEl ? isbnEl.textContent : '');
+            var isbn = isbnRaw.replace(/[^0-9Xx]/g, '').trim() || undefined;
 
-          var pagesEl = tr.querySelector('td.field.num_pages .value');
-          var pagesText = pagesEl ? pagesEl.textContent : '';
-          var numMatch = pagesText.match(/(\\d+)/);
-          var totalPages = numMatch ? parseInt(numMatch[1], 10) : 0;
+            var pagesEl = tr.querySelector('td.field.num_pages .value');
+            var pagesText = pagesEl ? pagesEl.textContent : '';
+            var numMatch = pagesText.match(/(\\d+)/);
+            var totalPages = numMatch ? parseInt(numMatch[1], 10) : 0;
 
-          var ratingEl = tr.querySelector('td.field.rating .staticStars, td.field.rating .value span[title]');
-          var ratingTitle = ratingEl ? (ratingEl.getAttribute('title') || ratingEl.textContent || '') : '';
-          var rating = undefined;
-          if (/it was amazing/i.test(ratingTitle)) rating = 5;
-          else if (/really liked it/i.test(ratingTitle)) rating = 4;
-          else if (/liked it/i.test(ratingTitle)) rating = 3;
-          else if (/it was ok/i.test(ratingTitle)) rating = 2;
-          else if (/did not like it/i.test(ratingTitle)) rating = 1;
-          else {
-            var starsCount = tr.querySelectorAll('td.field.rating .staticStar.p10').length;
-            if (starsCount > 0) rating = starsCount;
+            var ratingEl = tr.querySelector('td.field.rating .staticStars, td.field.rating .value span[title]');
+            var ratingTitle = ratingEl ? (ratingEl.getAttribute('title') || ratingEl.textContent || '') : '';
+            var rating = undefined;
+            if (/it was amazing/i.test(ratingTitle)) rating = 5;
+            else if (/really liked it/i.test(ratingTitle)) rating = 4;
+            else if (/liked it/i.test(ratingTitle)) rating = 3;
+            else if (/it was ok/i.test(ratingTitle)) rating = 2;
+            else if (/did not like it/i.test(ratingTitle)) rating = 1;
+            else {
+              var starsCount = tr.querySelectorAll('td.field.rating .staticStar.p10').length;
+              if (starsCount > 0) rating = starsCount;
+            }
+
+            var imgEl = tr.querySelector('td.field.cover img');
+            var imgSrc = imgEl ? (imgEl.getAttribute('src') || '') : '';
+            if (imgSrc && imgSrc.indexOf('nophoto') !== -1) imgSrc = '';
+            if (imgSrc) imgSrc = imgSrc.replace(/\\._S[XY]\\d+_\\./g, '.').replace(/\\._S[XY]\\d+_/g, '');
+
+            var dateStartedCell = tr.querySelector('td.field.date_started .value');
+            var dateReadCell = tr.querySelector('td.field.date_read .value');
+            var dateAddedEl = tr.querySelector('td.field.date_added .value');
+            var readCountEl = tr.querySelector('td.field.read_count .value');
+            var reviewEl = tr.querySelector('td.field.review .value');
+
+            var dateStartedList = extractDateTexts(dateStartedCell);
+            var dateReadList = extractDateTexts(dateReadCell);
+            var readCountMatch = readCountEl ? (readCountEl.textContent || '').match(/(\\d+)/) : null;
+            var readCount = readCountMatch ? parseInt(readCountMatch[1], 10) : undefined;
+
+            addRow({
+              title: title,
+              author: author,
+              isbn: isbn,
+              totalPages: totalPages || 0,
+              status: shelf.status,
+              rating: rating,
+              review: reviewEl ? reviewEl.textContent.trim() || undefined : undefined,
+              coverUrl: imgSrc || undefined,
+              dateStartedText: dateStartedList[0],
+              dateReadText: dateReadList[0],
+              dateStartedList: dateStartedList,
+              dateReadList: dateReadList,
+              readCount: readCount,
+              dateAddedText: dateAddedEl ? dateAddedEl.textContent.trim() : undefined,
+              genres: []
+            });
           }
-
-          var imgEl = tr.querySelector('td.field.cover img');
-          var imgSrc = imgEl ? (imgEl.getAttribute('src') || '') : '';
-          if (imgSrc && imgSrc.indexOf('nophoto') !== -1) imgSrc = '';
-          if (imgSrc) imgSrc = imgSrc.replace(/\\._S[XY]\\d+_\\./g, '.').replace(/\\._S[XY]\\d+_/g, '');
-
-          var dateReadEl = tr.querySelector('td.field.date_read .value');
-          var dateAddedEl = tr.querySelector('td.field.date_added .value');
-          var reviewEl = tr.querySelector('td.field.review .value');
-
-          var uniqKey = isbn || (title.toLowerCase() + '|' + author.toLowerCase());
-          if (seen[uniqKey]) continue;
-          seen[uniqKey] = true;
-
-          allRows.push({
-            title: title,
-            author: author,
-            isbn: isbn,
-            totalPages: totalPages || 0,
-            status: shelf.status,
-            rating: rating,
-            review: reviewEl ? reviewEl.textContent.trim() || undefined : undefined,
-            coverUrl: imgSrc || undefined,
-            dateReadText: dateReadEl ? dateReadEl.textContent.trim() : undefined,
-            dateAddedText: dateAddedEl ? dateAddedEl.textContent.trim() : undefined,
-            genres: []
-          });
+        } else {
+          // 2) Mobile Goodreads layout fallback
+          var mobileCards = doc.querySelectorAll('li.bookListItem, .bookBox, article.bookListItem, .reviewList .bookalike');
+          if (mobileCards && mobileCards.length > 0) {
+            pageCountFound = mobileCards.length;
+            for (var mc = 0; mc < mobileCards.length; mc++) {
+              var card = mobileCards[mc];
+              var mTitleEl = card.querySelector('a.bookTitle, .bookTitle, h3 a, h4 a');
+              var mTitle = mTitleEl ? (mTitleEl.textContent || '').replace(/\\s+/g, ' ').trim() : '';
+              if (!mTitle) continue;
+              var mAuthorEl = card.querySelector('a.authorName, .authorName');
+              var mAuthor = mAuthorEl ? (mAuthorEl.textContent || '').replace(/\\s+/g, ' ').trim() : 'Unknown Author';
+              var mImgEl = card.querySelector('img');
+              var mImg = mImgEl ? (mImgEl.getAttribute('src') || '') : '';
+              if (mImg && mImg.indexOf('nophoto') !== -1) mImg = '';
+              if (mImg) mImg = mImg.replace(/\\._S[XY]\\d+_\\./g, '.').replace(/\\._S[XY]\\d+_/g, '');
+              addRow({
+                title: mTitle,
+                author: mAuthor,
+                totalPages: 0,
+                status: shelf.status,
+                coverUrl: mImg || undefined,
+                genres: []
+              });
+            }
+          }
         }
 
-        if (trs.length < 95) break;
+        // 3) Authenticated RSS feed fallback inside WebView cookies
+        if (pageCountFound === 0) {
+          var keyMatch = rssUrl ? rssUrl.match(/[?&]key=([^&]+)/i) : null;
+          var keyParam = keyMatch ? '&key=' + keyMatch[1] : '';
+          var rssFetchUrl = 'https://www.goodreads.com/review/list_rss/' + userId + '?shelf=' + shelf.key + '&per_page=100&page=' + page + keyParam;
+          var rssResp = await fetchText(rssFetchUrl);
+          if (rssResp.text && rssResp.text.indexOf('<item') !== -1) {
+            var xmlDoc = parser.parseFromString(rssResp.text, 'text/xml');
+            var xmlItems = xmlDoc.querySelectorAll('item');
+            pageCountFound = xmlItems ? xmlItems.length : 0;
+            for (var xi = 0; xi < pageCountFound; xi++) {
+              var it = xmlItems[xi];
+              function tagVal(name) {
+                var el = it.querySelector(name);
+                return el && el.textContent ? el.textContent.trim() : '';
+              }
+              var xTitle = tagVal('title');
+              if (!xTitle) continue;
+              var xAuthor = tagVal('author_name') || 'Unknown Author';
+              var xIsbn = (tagVal('isbn') || '').replace(/[^0-9Xx]/g, '') || undefined;
+              var xPages = parseInt(tagVal('num_pages') || '0', 10) || 0;
+              var xRating = parseFloat(tagVal('user_rating') || '0') || undefined;
+              var xCover = tagVal('book_large_image_url') || tagVal('book_medium_image_url') || tagVal('book_image_url');
+              if (xCover && xCover.indexOf('nophoto') !== -1) xCover = '';
+              if (xCover) xCover = xCover.replace(/\\._S[XY]\\d+_\\./g, '.').replace(/\\._S[XY]\\d+_/g, '');
+              var xStarted = tagVal('user_date_started') || undefined;
+              var xReadAt = tagVal('user_read_at') || undefined;
+              var xAdded = tagVal('user_date_added') || undefined;
+              var xReadCount = parseInt(tagVal('read_count') || '0', 10) || undefined;
+              addRow({
+                title: xTitle,
+                author: xAuthor,
+                isbn: xIsbn,
+                totalPages: xPages,
+                status: shelf.status,
+                rating: xRating,
+                review: tagVal('user_review') || undefined,
+                coverUrl: xCover || undefined,
+                dateStartedText: xStarted,
+                dateReadText: xReadAt,
+                dateStartedList: xStarted ? [xStarted] : [],
+                dateReadList: xReadAt ? [xReadAt] : [],
+                readCount: xReadCount,
+                dateAddedText: xAdded,
+                genres: []
+              });
+            }
+          }
+        }
+
+        if (pageCountFound < 90) break;
       }
     }
 

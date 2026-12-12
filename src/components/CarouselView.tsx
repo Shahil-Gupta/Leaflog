@@ -12,6 +12,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Book } from '../types/models';
 import { AppThemeColors } from '../theme/tokens';
 import { useTheme } from '../theme/ThemeContext';
+import { formatShortDate } from '../utils/ids';
 import { BookCover } from './BookCover';
 
 const SPACING = 14;
@@ -118,6 +119,16 @@ const CarouselCard = React.memo(function CarouselCard({
                 : `${item.currentPage} / ${item.totalPages} pages (${pct}%)`
               : item.status}
           </Text>
+          {(item.startedAt || item.finishedAt || item.readTimes > 0) && (
+            <Text numberOfLines={1} style={{ color: colors.textMuted, fontSize: 11 }}>
+              {item.finishedAt
+                ? `Finished ${formatShortDate(item.finishedAt)}`
+                : item.startedAt
+                  ? `Started ${formatShortDate(item.startedAt)}`
+                  : ''}
+              {item.readTimes > 1 ? ` • Read ${item.readTimes}×` : ''}
+            </Text>
+          )}
         </View>
 
         <TouchableOpacity

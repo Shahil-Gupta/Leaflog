@@ -524,8 +524,11 @@ export const ShelfItemIllustration = React.memo(function ShelfItemIllustration({
   size?: number;
   costume?: MascotCostumeId;
 }) {
-  if (itemKey === 'bloo') {
-    return <BlooMascotSvg size={size} costume={costume} />;
+  if (itemKey === 'bloo' || itemKey.startsWith('bloo:')) {
+    const explicitCostume = itemKey.startsWith('bloo:')
+      ? (itemKey.slice(5) as MascotCostumeId)
+      : costume;
+    return <BlooMascotSvg size={size} costume={explicitCostume || 'none'} />;
   }
 
   switch (itemKey) {

@@ -21,6 +21,7 @@ import {
   Book,
   BookCharacter,
   BookCriterionRating,
+  BookReadRecord,
   Quote,
   ReadingSession,
   Thought,
@@ -34,13 +35,14 @@ import { AddBookModal } from '../components/AddBookModal';
 import { AddSessionModal } from '../components/AddSessionModal';
 import { QuickCaptureModal, CaptureKind } from '../components/QuickCaptureModal';
 import { RatingModal } from '../components/RatingModal';
+import { DatesReadModal } from '../components/DatesReadModal';
 import {
   calculateDailyPaceForEndDate,
   calculateReadingSpeedPagesPerHour,
   estimateFinishEtaMs,
 } from '../services/gamification';
 import { generateBookSummaryPdf } from '../services/backupService';
-import { formatReadableDuration, formatShortDate } from '../utils/ids';
+import { formatLongDate, formatReadableDuration, formatShortDate } from '../utils/ids';
 
 type DetailTab = 'SESSIONS' | 'QUOTES' | 'THOUGHTS' | 'WORDS' | 'CHARACTERS';
 
@@ -60,12 +62,14 @@ export function BookDetailScreen() {
   const [definitions, setDefinitions] = useState<WordDefinition[]>([]);
   const [characters, setCharacters] = useState<BookCharacter[]>([]);
   const [ratings, setRatings] = useState<BookCriterionRating[]>([]);
+  const [readRecords, setReadRecords] = useState<BookReadRecord[]>([]);
   const [activeTab, setActiveTab] = useState<DetailTab>('SESSIONS');
 
   const [editOpen, setEditOpen] = useState(false);
   const [addSessionOpen, setAddSessionOpen] = useState(false);
   const [captureKind, setCaptureKind] = useState<CaptureKind | null>(null);
   const [ratingOpen, setRatingOpen] = useState(false);
+  const [datesReadOpen, setDatesReadOpen] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
 
   const [borrowModalOpen, setBorrowModalOpen] = useState(false);
@@ -76,13 +80,14 @@ export function BookDetailScreen() {
   const [daysInput, setDaysInput] = useState('14');
 
   const loadExtras = useCallback(async () => {
-    const [s, q, t, d, c, r] = await Promise.all([
+    const [s, q, t, d, c, r, rr] = await Promise.all([
       SessionRepo.getByBook(bookId),
       JournalRepo.getQuotes(bookId),
       JournalRepo.getThoughts(bookId),
       JournalRepo.getDefinitions(bookId),
       JournalRepo.getCharacters(bookId),
       JournalRepo.getRatings(bookId),
+      BookRepo.getReadRecords(bookId),
     ]);
     setBookSessions(s);
     setQuotes(q);
@@ -90,6 +95,7 @@ export function BookDetailScreen() {
     setDefinitions(d);
     setCharacters(c);
     setRatings(r);
+    setReadRecords(rr);
   }, [bookId]);
 
   useEffect(() => {
@@ -125,17 +131,31 @@ export function BookDetailScreen() {
   const endGoalPace = book.targetEndDate
     ? calculateDailyPaceForEndDate(book, book.targetEndDate, speed)
     : null;
+  const completedReadsCount =
+    readRecords.filter((r) => r.finishedAt != null).length || book.readTimes || 0;
+  const latestReadRecord = readRecords[readRecords.length - 1];
+  const displayStartedAt = latestReadRecord?.startedAt ?? book.startedAt;
+  const displayFinishedAt = latestReadRecord?.finishedAt ?? book.finishedAt;
 
   const markStatus = async (status: Book['status']) => {
-    const updated = await BookRepo.upsert({
-      ...book,
-      status,
-      currentPage: status === 'FINISHED' && book.totalPages > 0 ? book.totalPages : book.currentPage,
-      finishedAt: status === 'FINISHED' ? Date.now() : book.finishedAt,
-    });
-    patchBookInState(updated);
-    if (status === 'FINISHED' || book.status === 'FINISHED') {
+    if (status === 'FINISHED') {
+      const res = await BookRepo.markFinished(book.localId, Date.now());
+      patchBookInState(res.book);
+      setReadRecords(res.records);
       await refreshAll(['goals', 'achievements']);
+    } else {
+      const updated = await BookRepo.upsert({
+        ...book,
+        status,
+        startedAt: status === 'READING' ? (book.startedAt ?? Date.now()) : book.startedAt,
+        currentPage: book.currentPage,
+      });
+      patchBookInState(updated);
+      const latestReads = await BookRepo.getReadRecords(book.localId);
+      setReadRecords(latestReads);
+      if (book.status === 'FINISHED') {
+        await refreshAll(['goals', 'achievements']);
+      }
     }
     setOptionsOpen(false);
   };
@@ -225,6 +245,16 @@ export function BookDetailScreen() {
                 >
                   <Text style={{ color: '#F59E0B', fontSize: 11, fontWeight: '700' }}>
                     ★ {book.rating.toFixed(1)}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+              {completedReadsCount > 0 ? (
+                <TouchableOpacity
+                  onPress={() => setDatesReadOpen(true)}
+                  style={[styles.badge, { backgroundColor: `${colors.primary}18` }]}
+                >
+                  <Text style={{ color: colors.primary, fontSize: 11, fontWeight: '700' }}>
+                    Read {completedReadsCount}×
                   </Text>
                 </TouchableOpacity>
               ) : null}
@@ -323,6 +353,50 @@ export function BookDetailScreen() {
             </View>
           </View>
         </View>
+
+        {/* Reading Dates & Read Count Card */}
+        <TouchableOpacity
+          onPress={() => setDatesReadOpen(true)}
+          activeOpacity={0.85}
+          style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}
+        >
+          <View style={styles.cardHeader}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+              <Ionicons name="time-outline" size={17} color={colors.primary} />
+              <Text style={[styles.cardTitle, { color: colors.text }]}>Reading Dates</Text>
+            </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <View style={[styles.badge, { backgroundColor: `${colors.primary}18` }]}>
+                <Text style={{ color: colors.primary, fontSize: 11, fontWeight: '700' }}>
+                  {completedReadsCount > 0
+                    ? `Read ${completedReadsCount} ${completedReadsCount === 1 ? 'time' : 'times'}`
+                    : 'Add dates'}
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
+            </View>
+          </View>
+
+          <View style={{ gap: 4 }}>
+            <Text style={{ color: colors.textSecondary, fontSize: 13 }}>
+              Started reading{' '}
+              <Text style={{ color: colors.text, fontWeight: '600' }}>
+                {displayStartedAt ? formatLongDate(displayStartedAt) : 'Not set'}
+              </Text>
+            </Text>
+            <Text style={{ color: colors.textSecondary, fontSize: 13 }}>
+              Finished reading{' '}
+              <Text style={{ color: colors.text, fontWeight: '700' }}>
+                {displayFinishedAt ? formatLongDate(displayFinishedAt) : 'Not finished'}
+              </Text>
+            </Text>
+            {readRecords.length > 1 ? (
+              <Text style={{ color: colors.primary, fontSize: 11, fontWeight: '600', marginTop: 2 }}>
+                {readRecords.length} read records saved • Tap to view or edit all
+              </Text>
+            ) : null}
+          </View>
+        </TouchableOpacity>
 
         {/* End Date Goal & Borrow/Lend */}
         <View style={styles.twoBtnRow}>
@@ -644,8 +718,9 @@ export function BookDetailScreen() {
             </TouchableOpacity>
             <TouchableOpacity
               onPress={async () => {
-                const updated = await BookRepo.upsert({ ...book, status: 'READING', currentPage: 0 });
-                patchBookInState(updated);
+                const res = await BookRepo.restartReading(book.localId, Date.now());
+                patchBookInState(res.book);
+                setReadRecords(res.records);
                 if (book.status === 'FINISHED') {
                   await refreshAll(['goals']);
                 }
@@ -806,6 +881,16 @@ export function BookDetailScreen() {
         onSaved={() => {
           refreshAll(['books']);
           loadExtras();
+        }}
+      />
+
+      <DatesReadModal
+        visible={datesReadOpen}
+        book={book}
+        onClose={() => setDatesReadOpen(false)}
+        onUpdated={(updatedBook, nextRecords) => {
+          patchBookInState(updatedBook);
+          setReadRecords(nextRecords);
         }}
       />
     </View>

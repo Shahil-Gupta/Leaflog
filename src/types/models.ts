@@ -81,6 +81,13 @@ export interface Book extends SyncableEntity {
   lentTo?: string;
 }
 
+export interface BookReadRecord extends SyncableEntity {
+  bookId: string;
+  startedAt?: number;
+  finishedAt?: number;
+  createdAt: number;
+}
+
 export interface ReadingSession extends SyncableEntity {
   bookId: string;
   startDate: number;

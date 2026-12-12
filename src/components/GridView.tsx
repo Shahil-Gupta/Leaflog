@@ -64,6 +64,11 @@ const GridCell = React.memo(function GridCell({
             <Ionicons name={formatIcon as any} size={11} color="#FFF" />
           </View>
         )}
+        {item.readTimes > 1 && (
+          <View style={styles.readsPill}>
+            <Text style={styles.pctText}>{item.readTimes}×</Text>
+          </View>
+        )}
         {item.totalPages > 0 && (
           <View style={styles.progressBarWrap}>
             <View
@@ -172,6 +177,15 @@ const styles = StyleSheet.create({
     left: 6,
     backgroundColor: 'rgba(18,22,28,0.75)',
     padding: 4,
+    borderRadius: 8,
+  },
+  readsPill: {
+    position: 'absolute',
+    top: 6,
+    right: 6,
+    backgroundColor: 'rgba(18,22,28,0.82)',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
     borderRadius: 8,
   },
   pctPill: {

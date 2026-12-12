@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   Modal,
   StyleSheet,
   Text,
@@ -12,7 +13,9 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
+  canInstallApkPackages,
   checkForAppUpdate,
+  DEFAULT_GITHUB_RELEASE_URL,
   downloadApkUpdate,
   formatMegabytes,
   getInstalledAppInfo,
@@ -22,6 +25,7 @@ import {
   setUpdateFeedUrl,
   UpdateCheckResult,
   UpdateDownloadProgress,
+  verifyDownloadedApk,
 } from '../services/appUpdateService';
 import { useTheme } from '../theme/ThemeContext';
 
@@ -47,13 +51,23 @@ export function AppUpdateModal({ visible, onClose, autoCheck = true }: Props) {
   const [downloading, setDownloading] = useState(false);
   const [progress, setProgress] = useState<UpdateDownloadProgress | null>(null);
   const [downloadedPath, setDownloadedPath] = useState<string | null>(null);
+  const [verifiedApkMeta, setVerifiedApkMeta] = useState<{
+    versionName?: string;
+    versionCode?: number;
+  } | null>(null);
+  const [waitingInstallPerm, setWaitingInstallPerm] = useState(false);
   const [showSourceEditor, setShowSourceEditor] = useState(false);
-  const [feedUrlDraft, setFeedUrlDraft] = useState('');
+  const [feedUrlDraft, setFeedUrlDraft] = useState(DEFAULT_GITHUB_RELEASE_URL);
+
+  const pendingPathRef = useRef<string | null>(null);
 
   const runCheck = async (overrideUrl?: string) => {
     setChecking(true);
     setDownloadedPath(null);
+    setVerifiedApkMeta(null);
     setProgress(null);
+    setWaitingInstallPerm(false);
+    pendingPathRef.current = null;
     try {
       const outcome = await checkForAppUpdate(overrideUrl);
       setInstalled(outcome.installed);
@@ -83,11 +97,51 @@ export function AppUpdateModal({ visible, onClose, autoCheck = true }: Props) {
     };
   }, [visible, autoCheck]);
 
+  // Automatically resume installation once user returns from "Allow from this source" settings
+  useEffect(() => {
+    if (!visible || !waitingInstallPerm) return;
+    const sub = AppState.addEventListener('change', async (state) => {
+      if (state === 'active' && pendingPathRef.current) {
+        const allowed = await canInstallApkPackages();
+        if (allowed) {
+          setWaitingInstallPerm(false);
+          const path = pendingPathRef.current;
+          pendingPathRef.current = null;
+          try {
+            await installApkUpdate(path);
+          } catch (e: any) {
+            Alert.alert('Install Error', e?.message || 'Could not launch Android installer.');
+          }
+        }
+      }
+    });
+    return () => sub.remove();
+  }, [visible, waitingInstallPerm]);
+
   const handleSaveSourceAndCheck = async () => {
     const saved = await setUpdateFeedUrl(feedUrlDraft);
     setFeedUrlDraft(saved);
     setShowSourceEditor(false);
     await runCheck(saved);
+  };
+
+  const handleResetToGithubDefault = async () => {
+    const saved = await setUpdateFeedUrl('');
+    setFeedUrlDraft(saved);
+    setShowSourceEditor(false);
+    await runCheck(saved);
+  };
+
+  const launchInstall = async (filePath: string) => {
+    const installRes = await installApkUpdate(filePath);
+    if (installRes === 'NEEDS_PERMISSION') {
+      pendingPathRef.current = filePath;
+      setWaitingInstallPerm(true);
+      Alert.alert(
+        'Allow App Installs',
+        'Turn ON "Allow from this source" for LeafLog in the settings screen that just opened, then come back to LeafLog.'
+      );
+    }
   };
 
   const handleDownloadAndInstall = async () => {
@@ -98,6 +152,8 @@ export function AppUpdateModal({ visible, onClose, autoCheck = true }: Props) {
     }
 
     setDownloading(true);
+    setDownloadedPath(null);
+    setVerifiedApkMeta(null);
     setProgress({
       downloadedBytes: 0,
       totalBytes: result?.sizeBytes || 0,
@@ -108,6 +164,16 @@ export function AppUpdateModal({ visible, onClose, autoCheck = true }: Props) {
       const downloaded = await downloadApkUpdate(apkUrl, (p) => {
         setProgress(p);
       });
+
+      const verification = await verifyDownloadedApk(downloaded.filePath);
+      if (!verification.valid) {
+        throw new Error(verification.reason || 'Downloaded APK failed verification.');
+      }
+
+      setVerifiedApkMeta({
+        versionName: verification.versionName,
+        versionCode: verification.versionCode,
+      });
       setDownloadedPath(downloaded.filePath);
       setProgress({
         downloadedBytes: downloaded.sizeBytes,
@@ -115,13 +181,7 @@ export function AppUpdateModal({ visible, onClose, autoCheck = true }: Props) {
         percent: 100,
       });
 
-      const installRes = await installApkUpdate(downloaded.filePath);
-      if (installRes === 'NEEDS_PERMISSION') {
-        Alert.alert(
-          'Allow App Installs',
-          'Enable "Install unknown apps" for LeafLog in the settings screen that just opened, then tap Install APK again.'
-        );
-      }
+      await launchInstall(downloaded.filePath);
     } catch (e: any) {
       Alert.alert('Download Failed', e?.message || 'Could not download the APK update.');
     } finally {
@@ -132,13 +192,7 @@ export function AppUpdateModal({ visible, onClose, autoCheck = true }: Props) {
   const handleInstallExisting = async () => {
     if (!downloadedPath) return;
     try {
-      const installRes = await installApkUpdate(downloadedPath);
-      if (installRes === 'NEEDS_PERMISSION') {
-        Alert.alert(
-          'Allow App Installs',
-          'Enable "Install unknown apps" for LeafLog, then tap Install APK again.'
-        );
-      }
+      await launchInstall(downloadedPath);
     } catch (e: any) {
       Alert.alert('Install Error', e?.message || 'Could not launch Android installer.');
     }
@@ -146,6 +200,7 @@ export function AppUpdateModal({ visible, onClose, autoCheck = true }: Props) {
 
   const isUpdateAvailable = result?.status === 'UPDATE_AVAILABLE';
   const isDirectApk = result?.status === 'DIRECT_APK';
+  const isNoReleases = result?.status === 'NO_RELEASES';
   const isError = result?.status === 'ERROR';
 
   const headerTitle = checking
@@ -154,21 +209,25 @@ export function AppUpdateModal({ visible, onClose, autoCheck = true }: Props) {
       ? '🚀 Update Available!'
       : isDirectApk
         ? '📦 Update Package Ready'
-        : isError
-          ? '⚠️ Could Not Check'
-          : "✨ You're Up to Date!";
+        : isNoReleases
+          ? '📭 No Releases Published'
+          : isError
+            ? '⚠️ Could Not Check'
+            : "✨ You're Up to Date!";
 
   const headerSubtitle = checking
-    ? `Connecting to update source for ${installed.appName}...`
+    ? `Connecting to GitHub for ${installed.appName}...`
     : isUpdateAvailable
       ? `${installed.appName} v${result?.latestVersion} is ready to download`
       : isDirectApk
         ? `Ready to download APK for ${installed.appName}`
-        : isError
-          ? 'Verify your network or update source URL'
-          : `Running the latest version of ${installed.appName}`;
+        : isNoReleases
+          ? 'Shahil-Gupta/leaflog-release-apk has no releases yet'
+          : isError
+            ? 'Verify your network or update source URL'
+            : `Running the latest version of ${installed.appName}`;
 
-  const canDownload = Boolean(result?.apkUrl) && !checking;
+  const canDownload = Boolean(result?.apkUrl) && !checking && (isUpdateAvailable || isDirectApk);
   const pct = Math.min(100, Math.max(0, Math.round(progress?.percent || 0)));
 
   return (
@@ -249,9 +308,22 @@ export function AppUpdateModal({ visible, onClose, autoCheck = true }: Props) {
               </View>
             ) : null}
 
+            {result?.apkName ? (
+              <View style={styles.infoRow}>
+                <Text style={[styles.infoLabel, { color: colors.textSecondary }]}>
+                  APK Asset:
+                </Text>
+                <Text numberOfLines={1} style={[styles.infoValue, { color: colors.textSecondary }]}>
+                  {result.apkName}
+                </Text>
+              </View>
+            ) : null}
+
             <Text style={[styles.infoBody, { color: colors.textSecondary }]}>
-              {result?.message ||
-                'You are enjoying the latest version of LeafLog with all current features & improvements.'}
+              {waitingInstallPerm
+                ? 'Waiting for "Allow from this source" permission — return here after enabling it.'
+                : result?.message ||
+                  'You are enjoying the latest version of LeafLog with all current features & improvements.'}
             </Text>
           </View>
 
@@ -268,9 +340,7 @@ export function AppUpdateModal({ visible, onClose, autoCheck = true }: Props) {
             <Text style={{ color: colors.primary, fontSize: 12.5, fontWeight: '700' }}>
               {showSourceEditor
                 ? 'Hide Update Source URL'
-                : result?.feedUrl
-                  ? 'Change Update Source URL'
-                  : 'Configure Update Source URL'}
+                : 'GitHub Release Source Settings'}
             </Text>
           </TouchableOpacity>
 
@@ -282,12 +352,12 @@ export function AppUpdateModal({ visible, onClose, autoCheck = true }: Props) {
               ]}
             >
               <Text style={{ color: colors.textSecondary, fontSize: 11.5, lineHeight: 16 }}>
-                Paste a GitHub Releases API URL, a version.json manifest URL, or a direct .apk download URL:
+                Default: Shahil-Gupta/leaflog-release-apk. Tip: put &quot;versionCode: 2&quot; in release notes or attach version.json to control Build number.
               </Text>
               <TextInput
                 value={feedUrlDraft}
                 onChangeText={setFeedUrlDraft}
-                placeholder="https://api.github.com/repos/user/leaflog/releases/latest"
+                placeholder={DEFAULT_GITHUB_RELEASE_URL}
                 placeholderTextColor={colors.textMuted}
                 autoCapitalize="none"
                 autoCorrect={false}
@@ -300,14 +370,24 @@ export function AppUpdateModal({ visible, onClose, autoCheck = true }: Props) {
                   },
                 ]}
               />
-              <TouchableOpacity
-                onPress={handleSaveSourceAndCheck}
-                style={[styles.saveSourceBtn, { backgroundColor: colors.primary }]}
-              >
-                <Text style={{ color: '#FFF', fontWeight: '700', fontSize: 13 }}>
-                  Save & Check Updates
-                </Text>
-              </TouchableOpacity>
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                <TouchableOpacity
+                  onPress={handleResetToGithubDefault}
+                  style={[styles.saveSourceBtn, { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, flex: 1 }]}
+                >
+                  <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12.5 }}>
+                    Reset Default
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={handleSaveSourceAndCheck}
+                  style={[styles.saveSourceBtn, { backgroundColor: colors.primary, flex: 1.4 }]}
+                >
+                  <Text style={{ color: '#FFF', fontWeight: '700', fontSize: 12.5 }}>
+                    Save & Check
+                  </Text>
+                </TouchableOpacity>
+              </View>
             </View>
           )}
 
@@ -329,7 +409,11 @@ export function AppUpdateModal({ visible, onClose, autoCheck = true }: Props) {
                 ]}
               >
                 {downloadedPath && !downloading
-                  ? `Downloaded (${formatMegabytes(progress.downloadedBytes)} MB) — Ready to install`
+                  ? `Verified APK (${formatMegabytes(progress.downloadedBytes)} MB)${
+                      verifiedApkMeta?.versionName
+                        ? ` • v${verifiedApkMeta.versionName} (${verifiedApkMeta.versionCode || ''})`
+                        : ''
+                    } — Ready to install`
                   : progress.totalBytes > 0
                     ? `Downloading... ${pct}% (${formatMegabytes(progress.downloadedBytes)} / ${formatMegabytes(progress.totalBytes)} MB)`
                     : `Downloading... ${formatMegabytes(progress.downloadedBytes)} MB`}
