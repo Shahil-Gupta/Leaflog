@@ -5,8 +5,14 @@ export type BookStatus = 'READING' | 'TO_READ' | 'FINISHED' | 'DNF';
 export type LibraryViewMode = 'BOOKSHELF' | 'CAROUSEL' | 'GRID';
 export type ShelfOrientation = 'VERTICAL' | 'HORIZONTAL' | 'COVER';
 export type SpineStyleId = 'auto' | 'modern' | 'botanical' | 'celestial' | 'plaque' | 'vintage';
-export type ShelfStyleId = 'bookly' | 'wood' | 'cosy' | 'white' | 'midnight';
-export type ShelfEdgeDecorationId = 'none' | 'warm_lights' | 'autumn_leaves' | 'pumpkins' | 'vines';
+export type ShelfStyleId = 'bookly' | 'wood' | 'cosy' | 'white' | 'midnight' | 'walnut_hd';
+export type ShelfEdgeDecorationId =
+  | 'none'
+  | 'warm_lights'
+  | 'autumn_leaves'
+  | 'pumpkins'
+  | 'vines'
+  | 'spotlights_hd';
 export type MascotCostumeId =
   | 'none'
   | 'wizard_hat'

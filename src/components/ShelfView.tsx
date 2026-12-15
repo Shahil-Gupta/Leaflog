@@ -29,10 +29,15 @@ import { useTheme } from '../theme/ThemeContext';
 import { BookCover } from './BookCover';
 import { BookSpineView, SPINE_STYLE_OPTIONS } from './BookSpineView';
 import {
+  getShelfItemDisplaySize,
   getShelfStyle,
+  isHdShelfItem,
   ShelfEdgeDecorationOverlay,
   ShelfItemIllustration,
+  ShelfSpotlightCeiling,
   ShelfStyleMeta,
+  WalnutPlankSvg,
+  WalnutTopCorniceSvg,
 } from './ShelfArtwork';
 import { logDevWarning } from '../utils/devLog';
 
@@ -162,17 +167,21 @@ const ShelfRow = React.memo(function ShelfRow({
   onRemoveDecoration,
   onOpenAddItem,
 }: ShelfRowProps) {
+  const isWalnutHd = styleMeta.id === 'walnut_hd';
   return (
-    <View style={styles.shelfRowWrap}>
+    <View style={[styles.shelfRowWrap, isWalnutHd && styles.shelfRowWrapWalnut]}>
+      {shelfEdgeDecor === 'spotlights_hd' && <ShelfSpotlightCeiling />}
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.itemsRow}
+        contentContainerStyle={[styles.itemsRow, isWalnutHd && styles.itemsRowWalnut]}
       >
         {row.items.map((item) => {
           if (item.kind === 'DECORATION') {
             const dec = item.placement;
             const isSelected = editMode && selectedDecorId === dec.localId;
+            const itemKey = dec.decorationKey || 'bloo';
+            const isHd = isHdShelfItem(itemKey);
             return (
               <TouchableOpacity
                 key={dec.localId}
@@ -189,9 +198,10 @@ const ShelfRow = React.memo(function ShelfRow({
                   },
                 ]}
               >
+                {isHd && <View pointerEvents="none" style={styles.decorShadowHd} />}
                 <ShelfItemIllustration
-                  itemKey={dec.decorationKey || 'bloo'}
-                  size={76}
+                  itemKey={itemKey}
+                  size={getShelfItemDisplaySize(itemKey, 'SHELF')}
                   costume={mascotCostume}
                 />
                 {editMode && (
@@ -302,14 +312,21 @@ const ShelfRow = React.memo(function ShelfRow({
       </ScrollView>
 
       {/* Bookly Styled Shelf Plank + Edge Decorations */}
-      <View style={styles.plankWrapper}>
-        <View style={[styles.plankBevel, { backgroundColor: styleMeta.plankTop }]}>
-          <View style={styles.plankHighlight} />
+      {isWalnutHd ? (
+        <View style={styles.plankWrapper}>
+          <WalnutPlankSvg />
+          <ShelfEdgeDecorationOverlay decoration={shelfEdgeDecor} />
         </View>
-        <View style={[styles.plankEdge, { backgroundColor: styleMeta.plankFront }]} />
-        <View style={[styles.plankShadow, { backgroundColor: styleMeta.plankShadow }]} />
-        <ShelfEdgeDecorationOverlay decoration={shelfEdgeDecor} />
-      </View>
+      ) : (
+        <View style={styles.plankWrapper}>
+          <View style={[styles.plankBevel, { backgroundColor: styleMeta.plankTop }]}>
+            <View style={styles.plankHighlight} />
+          </View>
+          <View style={[styles.plankEdge, { backgroundColor: styleMeta.plankFront }]} />
+          <View style={[styles.plankShadow, { backgroundColor: styleMeta.plankShadow }]} />
+          <ShelfEdgeDecorationOverlay decoration={shelfEdgeDecor} />
+        </View>
+      )}
     </View>
   );
 });
@@ -398,18 +415,31 @@ export function ShelfSnapshotRows({
     [books, placements, maxRows]
   );
 
+  const isWalnutHd = styleMeta.id === 'walnut_hd';
+
   return (
-    <View style={{ gap: 10 }}>
+    <View style={{ gap: isWalnutHd ? 0 : 10 }}>
+      {isWalnutHd && <WalnutTopCorniceSvg />}
       {rows.map((row) => (
-        <View key={row.rowIndex}>
-          <View style={[styles.itemsRow, { minHeight: 134, paddingTop: 6 }]}>
+        <View key={row.rowIndex} style={{ position: 'relative' }}>
+          {shelfEdgeDecor === 'spotlights_hd' && <ShelfSpotlightCeiling />}
+          <View
+            style={[
+              styles.itemsRow,
+              { minHeight: 134, paddingTop: 6 },
+              isWalnutHd && styles.itemsRowWalnut,
+            ]}
+          >
             {row.items.map((item) => {
               if (item.kind === 'DECORATION') {
+                const itemKey = item.placement.decorationKey || 'bloo';
+                const isHd = isHdShelfItem(itemKey);
                 return (
                   <View key={item.placement.localId} style={styles.decorItem}>
+                    {isHd && <View pointerEvents="none" style={styles.decorShadowHd} />}
                     <ShelfItemIllustration
-                      itemKey={item.placement.decorationKey || 'bloo'}
-                      size={70}
+                      itemKey={itemKey}
+                      size={getShelfItemDisplaySize(itemKey, 'SNAPSHOT')}
                       costume={mascotCostume}
                     />
                   </View>
@@ -431,14 +461,21 @@ export function ShelfSnapshotRows({
               );
             })}
           </View>
-          <View style={styles.plankWrapper}>
-            <View style={[styles.plankBevel, { backgroundColor: styleMeta.plankTop }]}>
-              <View style={styles.plankHighlight} />
+          {isWalnutHd ? (
+            <View style={styles.plankWrapper}>
+              <WalnutPlankSvg />
+              <ShelfEdgeDecorationOverlay decoration={shelfEdgeDecor} />
             </View>
-            <View style={[styles.plankEdge, { backgroundColor: styleMeta.plankFront }]} />
-            <View style={[styles.plankShadow, { backgroundColor: styleMeta.plankShadow }]} />
-            <ShelfEdgeDecorationOverlay decoration={shelfEdgeDecor} />
-          </View>
+          ) : (
+            <View style={styles.plankWrapper}>
+              <View style={[styles.plankBevel, { backgroundColor: styleMeta.plankTop }]}>
+                <View style={styles.plankHighlight} />
+              </View>
+              <View style={[styles.plankEdge, { backgroundColor: styleMeta.plankFront }]} />
+              <View style={[styles.plankShadow, { backgroundColor: styleMeta.plankShadow }]} />
+              <ShelfEdgeDecorationOverlay decoration={shelfEdgeDecor} />
+            </View>
+          )}
         </View>
       ))}
     </View>
@@ -584,6 +621,8 @@ export function ShelfView({
     ]
   );
 
+  const isWalnutHd = styleMeta.id === 'walnut_hd';
+
   return (
     <View style={{ flex: 1, backgroundColor: 'transparent' }}>
       <FlatList
@@ -592,6 +631,7 @@ export function ShelfView({
         renderItem={renderRow}
         contentContainerStyle={[
           styles.container,
+          isWalnutHd && styles.containerWalnut,
           { paddingBottom: Math.max(130, insets.bottom + 100) },
         ]}
         showsVerticalScrollIndicator={false}
@@ -599,6 +639,7 @@ export function ShelfView({
         maxToRenderPerBatch={4}
         windowSize={5}
         removeClippedSubviews={Platform.OS === 'android'}
+        ListHeaderComponent={isWalnutHd ? <WalnutTopCorniceSvg /> : undefined}
         ListFooterComponent={
           editMode ? (
             <TouchableOpacity
@@ -744,8 +785,15 @@ const styles = StyleSheet.create({
     paddingTop: 18,
     flexGrow: 1,
   },
+  containerWalnut: {
+    paddingTop: 4,
+  },
   shelfRowWrap: {
     marginBottom: 24,
+    position: 'relative',
+  },
+  shelfRowWrapWalnut: {
+    marginBottom: 0,
   },
   itemsRow: {
     flexDirection: 'row',
@@ -753,6 +801,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     gap: 6,
     minHeight: 148,
+  },
+  itemsRowWalnut: {
+    paddingHorizontal: 22,
+    minHeight: 152,
   },
   coverCard: {
     position: 'relative',
@@ -830,6 +882,16 @@ const styles = StyleSheet.create({
     paddingBottom: 0,
     paddingHorizontal: 2,
     position: 'relative',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+  },
+  decorShadowHd: {
+    position: 'absolute',
+    bottom: -1,
+    width: '74%',
+    height: 7,
+    borderRadius: 99,
+    backgroundColor: 'rgba(34, 20, 8, 0.24)',
   },
   inlineAddBtn: {
     width: 36,

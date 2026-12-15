@@ -11,6 +11,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MascotCostumeId } from '../types/models';
 import {
   BlooMascotSvg,
+  getShelfItemDisplaySize,
   MASCOT_COSTUMES,
   SHELF_OBJECTS,
   SHELF_PLANTS,
@@ -110,31 +111,44 @@ export function AddShelfItemModal({
                     </TouchableOpacity>
                   );
                 })
-              : items.map((item) => (
-                  <TouchableOpacity
-                    key={item.key}
-                    onPress={() => onAddItem(item.key)}
-                    activeOpacity={0.84}
-                    style={[styles.card, item.badge && styles.cardSeasonal]}
-                  >
-                    {item.badge && (
-                      <View style={styles.seasonalPill}>
-                        <Text style={styles.seasonalText}>{item.badge}</Text>
+              : items.map((item) => {
+                  const isHd = item.badge === 'HD';
+                  const isSeasonal = item.badge === 'Seasonal';
+                  return (
+                    <TouchableOpacity
+                      key={item.key}
+                      onPress={() => onAddItem(item.key)}
+                      activeOpacity={0.84}
+                      style={[
+                        styles.card,
+                        isSeasonal && styles.cardSeasonal,
+                        isHd && styles.cardHd,
+                      ]}
+                    >
+                      {item.badge && (
+                        <View
+                          style={[
+                            styles.seasonalPill,
+                            isHd && styles.hdPill,
+                          ]}
+                        >
+                          <Text style={styles.seasonalText}>{item.badge}</Text>
+                        </View>
+                      )}
+                      <View style={[styles.artWrap, isHd && styles.artWrapHd]}>
+                        <ShelfItemIllustration
+                          itemKey={item.key}
+                          size={getShelfItemDisplaySize(item.key, 'MODAL')}
+                          costume={currentCostume}
+                        />
                       </View>
-                    )}
-                    <View style={styles.artWrap}>
-                      <ShelfItemIllustration
-                        itemKey={item.key}
-                        size={56}
-                        costume={currentCostume}
-                      />
-                    </View>
-                    <Text numberOfLines={2} style={styles.cardLabel}>
-                      {item.label}
-                    </Text>
-                    <Text style={styles.freeTag}>Tap to add</Text>
-                  </TouchableOpacity>
-                ))}
+                      <Text numberOfLines={2} style={styles.cardLabel}>
+                        {item.label}
+                      </Text>
+                      <Text style={[styles.freeTag, isHd && styles.hdTag]}>Tap to add</Text>
+                    </TouchableOpacity>
+                  );
+                })}
           </ScrollView>
         </View>
       </View>
@@ -239,6 +253,10 @@ const styles = StyleSheet.create({
   cardSeasonal: {
     borderColor: '#E68A2E',
   },
+  cardHd: {
+    borderColor: '#38BDF8',
+    backgroundColor: '#212934',
+  },
   cardSelected: {
     borderColor: '#29B6F6',
     backgroundColor: '#22313F',
@@ -251,6 +269,9 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
     borderRadius: 10,
   },
+  hdPill: {
+    backgroundColor: '#0284C7',
+  },
   seasonalText: {
     color: '#FFF',
     fontSize: 9.5,
@@ -261,6 +282,12 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     marginTop: 4,
+  },
+  artWrapHd: {
+    height: 78,
+    width: '100%',
+    borderRadius: 12,
+    backgroundColor: 'rgba(255, 255, 255, 0.04)',
   },
   cardLabel: {
     color: '#F3F5F7',
@@ -274,5 +301,8 @@ const styles = StyleSheet.create({
     fontSize: 10.5,
     fontWeight: '600',
     marginTop: 2,
+  },
+  hdTag: {
+    color: '#7DD3FC',
   },
 });

@@ -78,6 +78,7 @@ export function LibraryStyleModal({
               <View style={styles.grid}>
                 {SHELF_STYLES.map((styleMeta) => {
                   const selected = currentStyle === styleMeta.id;
+                  const isHd = styleMeta.id === 'walnut_hd';
                   return (
                     <TouchableOpacity
                       key={styleMeta.id}
@@ -85,7 +86,14 @@ export function LibraryStyleModal({
                       activeOpacity={0.85}
                       style={styles.gridItem}
                     >
-                      <ShelfStyleThumbnail styleMeta={styleMeta} />
+                      <View style={styles.thumbWrap}>
+                        <ShelfStyleThumbnail styleMeta={styleMeta} />
+                        {isHd && (
+                          <View style={styles.hdBadge}>
+                            <Text style={styles.hdBadgeText}>HD</Text>
+                          </View>
+                        )}
+                      </View>
                       <Text style={styles.itemLabel}>{styleMeta.name}</Text>
                       <View
                         style={[
@@ -106,6 +114,7 @@ export function LibraryStyleModal({
               <View style={styles.grid}>
                 {SHELF_EDGE_DECORATIONS.map((dec) => {
                   const selected = currentDecoration === dec.id;
+                  const isHd = dec.id === 'spotlights_hd';
                   return (
                     <TouchableOpacity
                       key={dec.id}
@@ -113,7 +122,14 @@ export function LibraryStyleModal({
                       activeOpacity={0.85}
                       style={styles.gridItem}
                     >
-                      <EdgeDecorationThumbnail decoration={dec.id} />
+                      <View style={styles.thumbWrap}>
+                        <EdgeDecorationThumbnail decoration={dec.id} />
+                        {isHd && (
+                          <View style={styles.hdBadge}>
+                            <Text style={styles.hdBadgeText}>HD</Text>
+                          </View>
+                        )}
+                      </View>
                       <Text style={styles.itemLabel}>{dec.name}</Text>
                       <View
                         style={[
@@ -221,6 +237,24 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     marginBottom: 8,
+  },
+  thumbWrap: {
+    width: '100%',
+    position: 'relative',
+  },
+  hdBadge: {
+    position: 'absolute',
+    top: 5,
+    right: 5,
+    backgroundColor: '#0284C7',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 8,
+  },
+  hdBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 9,
+    fontWeight: '800',
   },
   itemLabel: {
     color: '#FFF',

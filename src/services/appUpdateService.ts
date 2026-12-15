@@ -15,6 +15,7 @@ export interface InstalledAppInfo {
   versionName: string;
   versionCode: number;
   canInstallPackages: boolean;
+  isPlayStoreBuild?: boolean;
   supportedAbis?: string[];
 }
 
@@ -67,6 +68,7 @@ export async function getInstalledAppInfo(): Promise<InstalledAppInfo> {
           versionName: normalizeVersionLabel(String(info.versionName || '1.0.0')) || '1.0.0',
           versionCode: Number(info.versionCode || 1),
           canInstallPackages: Boolean(info.canInstallPackages ?? true),
+          isPlayStoreBuild: Boolean(info.isPlayStoreBuild ?? false),
           supportedAbis: Array.isArray(info.supportedAbis) ? info.supportedAbis : undefined,
         };
       }
@@ -228,6 +230,17 @@ export async function checkForAppUpdate(overrideUrl?: string): Promise<UpdateChe
     overrideUrl !== undefined
       ? overrideUrl.trim() || DEFAULT_GITHUB_RELEASE_URL
       : await getUpdateFeedUrl();
+
+  if (installed.isPlayStoreBuild) {
+    return {
+      status: 'UP_TO_DATE',
+      installed,
+      feedUrl,
+      latestVersion: installed.versionName,
+      latestVersionCode: installed.versionCode,
+      message: 'Updates for this build are managed through Google Play.',
+    };
+  }
 
   if (!/^https?:\/\//i.test(feedUrl)) {
     return {

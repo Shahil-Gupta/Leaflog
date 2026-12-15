@@ -521,10 +521,11 @@ export function SettingsScreen() {
 
         {/* App Info & Updates */}
         <Text style={[styles.sectionLabel, { color: colors.textSecondary }]}>
-          APP INFO & UPDATES
+          {installedInfo?.isPlayStoreBuild ? 'APP INFO' : 'APP INFO & UPDATES'}
         </Text>
         <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
           <TouchableOpacity
+            disabled={Boolean(installedInfo?.isPlayStoreBuild)}
             onPress={() => setUpdateModalOpen(true)}
             style={styles.actionRow}
           >
@@ -535,28 +536,34 @@ export function SettingsScreen() {
               Version
             </Text>
             <Text style={{ color: colors.textSecondary, fontSize: 13.5, fontWeight: '600' }}>
-              v{installedInfo?.versionName || '1.0.0'} ({installedInfo?.versionCode || 1})
+              v{installedInfo?.versionName || '1.0.1'} ({installedInfo?.versionCode || 2})
             </Text>
-            <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
+            {!installedInfo?.isPlayStoreBuild && (
+              <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
+            )}
           </TouchableOpacity>
 
-          <View style={[styles.divider, { backgroundColor: colors.border }]} />
+          {!installedInfo?.isPlayStoreBuild && (
+            <>
+              <View style={[styles.divider, { backgroundColor: colors.border }]} />
 
-          <TouchableOpacity
-            onPress={() => setUpdateModalOpen(true)}
-            style={styles.actionRow}
-          >
-            <View style={[styles.infoIconBox, { backgroundColor: `${colors.accent}18` }]}>
-              <Ionicons name="rocket-outline" size={18} color={colors.accent} />
-            </View>
-            <Text style={{ flex: 1, color: colors.text, fontWeight: '600', fontSize: 15 }}>
-              Check for Updates
-            </Text>
-            <Text style={{ color: colors.text, fontSize: 13.5, fontWeight: '700' }}>
-              Check
-            </Text>
-            <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
-          </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => setUpdateModalOpen(true)}
+                style={styles.actionRow}
+              >
+                <View style={[styles.infoIconBox, { backgroundColor: `${colors.accent}18` }]}>
+                  <Ionicons name="rocket-outline" size={18} color={colors.accent} />
+                </View>
+                <Text style={{ flex: 1, color: colors.text, fontWeight: '600', fontSize: 15 }}>
+                  Check for Updates
+                </Text>
+                <Text style={{ color: colors.text, fontSize: 13.5, fontWeight: '700' }}>
+                  Check
+                </Text>
+                <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
+              </TouchableOpacity>
+            </>
+          )}
         </View>
       </ScrollView>
 
